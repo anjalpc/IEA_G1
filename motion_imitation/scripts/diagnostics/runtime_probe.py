@@ -209,11 +209,27 @@ def main() -> int:
             q_target_np = np.asarray(reference.q_ref[ref_i], dtype=np.float64)
             q_target = torch.as_tensor(q_target_np, device=device, dtype=dtype).unsqueeze(0)
 
-            for _ in range(physics_steps_per_reference):
+            for substep in range(physics_steps_per_reference):
                 robot.set_joint_position_target(q_target, joint_ids=joint_ids)
                 base_env.scene.write_data_to_sim()
                 sim.step()
                 base_env.scene.update(physics_dt)
+
+                if source_frame <= 154:
+                    right_name = "right_ankle_roll_link"
+                    right_force = _as_numpy(sensor.data.net_forces_w[0, sensor_index[right_name]])
+                    right_position = _as_numpy(robot.data.body_pos_w[0, body_index[right_name]])
+                    root_delta = np.linalg.norm(_as_numpy(robot.data.root_pos_w[0]) - root_position0)
+                    actual_q = _as_numpy(robot.data.joint_pos[0, joint_ids])
+                    applied_torque = _as_numpy(robot.data.applied_torque[0, joint_ids])
+                    print(
+                        f"SUBSTEP frame={source_frame} step={substep + 1} "
+                        f"root_delta_m={root_delta:.6f} "
+                        f"right_force_N={np.linalg.norm(right_force):.3f} "
+                        f"right_link_z_m={right_position[2]:.6f} "
+                        f"max_q_error_rad={np.max(np.abs(actual_q - q_target_np)):.6f} "
+                        f"max_torque_Nm={np.max(np.abs(applied_torque)):.3f}"
+                    )
 
             data = robot.data
             values = (
