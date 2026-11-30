@@ -30,6 +30,13 @@ TOE_CONTACT_REACH_M = 0.015
 # x error over this radius (None: the level_radius grading of patch 72). Set
 # from footstep_clock.pre_riser via footstep_tensor.configure_pre_riser.
 PRE_RISER_RADIUS_M = None
+# Patch 86: pre-riser pay = PRE_RISER_WEIGHT x (1 at the target, PRE_RISER_FLOOR
+# at the radius). Under ramped randomisation (patch 85 gate, 139100) the stance
+# drifted from 13 to 19 cm with the default 1 x (1 .. 0.5), worth about 2% of
+# the episode's acquisition pay (patch 79), and the 20 cm tread-1 heel fell
+# from +1.9 to +0.8 cm.
+PRE_RISER_WEIGHT = 1.0
+PRE_RISER_FLOOR = TREAD_QUALITY_FLOOR
 
 
 def tread_placement_quality(*, sole_bounds, targets, feet, first_riser_x,
@@ -79,7 +86,8 @@ def tread_placement_quality(*, sole_bounds, targets, feet, first_riser_x,
         # climbed, <= 15.0 landed tread 2 and the top short, >= 18.0 tread 1).
         pre = (riser_height > 0) & ((target_x - (first_riser_x - APPROACH_LAST_GAP_M)).abs() < 1e-3)
         x_error = (centre_x - target_x).abs()
-        graded = 1.0 - (1.0 - TREAD_QUALITY_FLOOR) * (x_error / PRE_RISER_RADIUS_M).clamp(0.0, 1.0)
+        graded = PRE_RISER_WEIGHT * (
+            1.0 - (1.0 - PRE_RISER_FLOOR) * (x_error / PRE_RISER_RADIUS_M).clamp(0.0, 1.0))
         other = torch.where(pre, graded, other)
     return torch.where(tread, quality, other)
 

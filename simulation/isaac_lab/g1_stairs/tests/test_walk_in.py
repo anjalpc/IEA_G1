@@ -90,8 +90,12 @@ def test_rear_first_foot_follows_heading_and_draws_ties():
 def test_clock_cfg_validates_pre_riser():
     clock = {"enabled": True, "period_slow_s": 1.0, "period_fast_s": 0.7, "period_stairs_s": 1.25,
              "period_jitter": 0.1, "max_stride_m": 0.6, "pre_riser": {"gap_m": 0.163, "radius_m": 0.02}}
-    assert validate_clock_cfg(clock)["pre_riser"] == {"gap_m": 0.163, "radius_m": 0.02}
-    for bad in ({"gap_m": 0.10, "radius_m": 0.02}, {"gap_m": 0.163}, {"gap_m": 0.163, "radius_m": 0.2}):
+    assert validate_clock_cfg(clock)["pre_riser"] == {"gap_m": 0.163, "radius_m": 0.02, "weight": 1.0, "floor": 0.5}
+    strong = {**clock, "pre_riser": {"gap_m": 0.15, "radius_m": 0.02, "weight": 5, "floor": 0}}
+    assert validate_clock_cfg(strong)["pre_riser"] == {"gap_m": 0.15, "radius_m": 0.02, "weight": 5.0, "floor": 0.0}
+    for bad in ({"gap_m": 0.10, "radius_m": 0.02}, {"gap_m": 0.163}, {"gap_m": 0.163, "radius_m": 0.2},
+                {"gap_m": 0.15, "radius_m": 0.02, "weight": 50}, {"gap_m": 0.15, "radius_m": 0.02, "floor": 0.9},
+                {"gap_m": 0.15, "radius_m": 0.02, "pay": 1}):
         with pytest.raises(ValueError):
             validate_clock_cfg({**clock, "pre_riser": bad})
 

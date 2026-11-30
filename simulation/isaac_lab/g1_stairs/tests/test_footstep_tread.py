@@ -177,7 +177,8 @@ class TreadPlacementQualityTests(unittest.TestCase):
         # Patch 79: pre-riser target 16.3 cm before the riser, 0.5 at 2 cm x error.
         import simulation.isaac_lab.g1_stairs.footstep_tensor as ft
         import simulation.isaac_lab.g1_stairs.footstep_tread as tr
-        saved = (ft.APPROACH_LAST_GAP_M, tr.APPROACH_LAST_GAP_M, tr.PRE_RISER_RADIUS_M)
+        saved = (ft.APPROACH_LAST_GAP_M, tr.APPROACH_LAST_GAP_M, tr.PRE_RISER_RADIUS_M,
+                 tr.PRE_RISER_WEIGHT, tr.PRE_RISER_FLOOR)
         try:
             ft.configure_pre_riser(0.163, 0.02)
             t = 1.0 - 0.163
@@ -187,7 +188,26 @@ class TreadPlacementQualityTests(unittest.TestCase):
             self.assertAlmostEqual(self.lq(heel=t - 0.08, target_x=t, riser=0.0), 1 - 0.5 * 0.01 / 0.125, places=4)  # flat tile: unchanged
             self.assertAlmostEqual(self.lq(heel=t - 0.34, target_x=t - 0.25), 1 - 0.5 * 0.0 / 0.125, places=4)       # earlier approach target: unchanged
         finally:
-            ft.APPROACH_LAST_GAP_M, tr.APPROACH_LAST_GAP_M, tr.PRE_RISER_RADIUS_M = saved
+            (ft.APPROACH_LAST_GAP_M, tr.APPROACH_LAST_GAP_M, tr.PRE_RISER_RADIUS_M,
+             tr.PRE_RISER_WEIGHT, tr.PRE_RISER_FLOOR) = saved
+
+    def test_pre_riser_weight_and_floor(self):
+        # Patch 86: pay weight x (1 at the target, floor at the radius); other targets unchanged.
+        import simulation.isaac_lab.g1_stairs.footstep_tensor as ft
+        import simulation.isaac_lab.g1_stairs.footstep_tread as tr
+        saved = (ft.APPROACH_LAST_GAP_M, tr.APPROACH_LAST_GAP_M, tr.PRE_RISER_RADIUS_M,
+                 tr.PRE_RISER_WEIGHT, tr.PRE_RISER_FLOOR)
+        try:
+            ft.configure_pre_riser(0.15, 0.02, 5.0, 0.0)
+            t = 1.0 - 0.15
+            self.assertAlmostEqual(self.lq(heel=t - 0.09, target_x=t), 5.0, places=3)
+            self.assertAlmostEqual(self.lq(heel=t - 0.10, target_x=t), 2.5, places=3)    # 1 cm short
+            self.assertAlmostEqual(self.lq(heel=t - 0.13, target_x=t), 0.0, places=4)    # beyond the radius
+            self.assertAlmostEqual(self.lq(heel=t - 0.34, target_x=t - 0.25), 1.0, places=4)  # earlier approach target
+            self.assertAlmostEqual(self.lq(heel=1.02, target_x=1.11), self.q(heel=1.02), places=6)  # tread 1
+        finally:
+            (ft.APPROACH_LAST_GAP_M, tr.APPROACH_LAST_GAP_M, tr.PRE_RISER_RADIUS_M,
+             tr.PRE_RISER_WEIGHT, tr.PRE_RISER_FLOOR) = saved
 
     def test_level_grading_leaves_treads_unchanged(self):
         for heel in (0.99, 1.0, 1.02, 1.04):

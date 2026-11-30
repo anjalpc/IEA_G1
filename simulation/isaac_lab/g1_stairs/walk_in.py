@@ -142,7 +142,8 @@ def reset_walk_in(env, env_ids):
     clock = getattr(env.cfg, "footstep_clock", None) or {}
     if clock.get("pre_riser") and not getattr(env, "_g1_pre_riser_set", False):
         from .footstep_tensor import configure_pre_riser
-        configure_pre_riser(clock["pre_riser"]["gap_m"], clock["pre_riser"]["radius_m"])
+        pre = clock["pre_riser"]
+        configure_pre_riser(pre["gap_m"], pre["radius_m"], pre.get("weight", 1.0), pre.get("floor"))
         env._g1_pre_riser_set = True
     cfg = clock.get("walk_in")
     if not cfg:

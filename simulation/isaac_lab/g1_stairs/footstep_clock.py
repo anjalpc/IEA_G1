@@ -121,12 +121,16 @@ def validate_clock_cfg(cfg) -> dict | None:
         out_level["level_rewards_paid_after_climb"] = True
     pre = cfg.get("pre_riser")
     if pre is not None:
-        if not isinstance(pre, dict) or set(pre) != {"gap_m", "radius_m"}:
-            raise ValueError("footstep_clock.pre_riser needs exactly gap_m and radius_m")
+        if (not isinstance(pre, dict) or not {"gap_m", "radius_m"} <= set(pre)
+                or set(pre) - {"gap_m", "radius_m", "weight", "floor"}):
+            raise ValueError("footstep_clock.pre_riser needs gap_m and radius_m (optional weight, floor)")
         gap, radius = float(pre["gap_m"]), float(pre["radius_m"])
-        if not 0.14 <= gap <= 0.20 or not 0.01 <= radius <= 0.125:
-            raise ValueError("footstep_clock.pre_riser: gap_m in [0.14, 0.20], radius_m in [0.01, 0.125]")
-        out_level["pre_riser"] = {"gap_m": gap, "radius_m": radius}
+        weight, floor = float(pre.get("weight", 1.0)), float(pre.get("floor", 0.5))
+        if (not 0.14 <= gap <= 0.20 or not 0.01 <= radius <= 0.125
+                or not 1.0 <= weight <= 20.0 or not 0.0 <= floor <= 0.5):
+            raise ValueError("footstep_clock.pre_riser: gap_m in [0.14, 0.20], radius_m in [0.01, 0.125], "
+                             "weight in [1, 20], floor in [0, 0.5]")
+        out_level["pre_riser"] = {"gap_m": gap, "radius_m": radius, "weight": weight, "floor": floor}
     from .walk_in import validate_walk_in_cfg
     walk_in = validate_walk_in_cfg(cfg.get("walk_in"))
     if walk_in is not None:

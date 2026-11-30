@@ -883,10 +883,11 @@ def main() -> None:
         # the initial level); a fresh run starts from the official prior and
         # trains 500 or 1500.
         resumed = initialization["type"] == "rsl_rl_training_resume"
-        allowed_iterations = (500, 1000, 2000, 2400, 3000, 5000, 7500, 9000, 10500, 11500, 15000) if resumed else (500, 1500)
-        if resolved_config["execution"]["maximum_iterations"] not in allowed_iterations:
-            raise RuntimeError(
-                f"Footstep bootstrap must use {allowed_iterations} iterations")
+        iterations = resolved_config["execution"]["maximum_iterations"]
+        if resumed and not (isinstance(iterations, int) and 500 <= iterations <= 15000):
+            raise RuntimeError("A resumed footstep run must use 500 to 15000 iterations")
+        if not resumed and iterations not in (500, 1500):
+            raise RuntimeError("A fresh footstep bootstrap must use 500 or 1500 iterations")
         official_onnx = initialization.get("source", {}).get("path")
         residual = resolved_config.get("balance_residual_control", {})
         if resumed:

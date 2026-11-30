@@ -42,15 +42,20 @@ def tread_target_x(first_riser_x, tread_depth, index, step_count):
     return torch.where(index == 0, x + TREAD1_TARGET_FORWARD_M, x)
 
 
-def configure_pre_riser(gap_m: float, radius_m: float) -> None:
+def configure_pre_riser(gap_m: float, radius_m: float, weight: float = 1.0,
+                        floor: float | None = None) -> None:
     """Patch 79: pre-riser stance target ``gap_m`` before the first riser and
-    its x grading radius. footstep_tread imports the gap by value, so both
-    modules are set (relative import: the copies the env uses)."""
+    its x grading radius; patch 86: pay ``weight`` x (1 .. ``floor``).
+    footstep_tread imports the gap by value, so both modules are set
+    (relative import: the copies the env uses)."""
     global APPROACH_LAST_GAP_M
     from . import footstep_tread
     APPROACH_LAST_GAP_M = float(gap_m)
     footstep_tread.APPROACH_LAST_GAP_M = float(gap_m)
     footstep_tread.PRE_RISER_RADIUS_M = float(radius_m)
+    footstep_tread.PRE_RISER_WEIGHT = float(weight)
+    footstep_tread.PRE_RISER_FLOOR = (footstep_tread.TREAD_QUALITY_FLOOR if floor is None
+                                      else float(floor))
 
 
 def approach_target_x(first_riser_x, tread_depth, index):
