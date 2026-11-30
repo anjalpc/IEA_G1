@@ -13,13 +13,24 @@ evaluator keep the real stairs, and so do rewards and tread acceptance
 Config (top level): domain_randomization: {friction: bool, mass: bool,
 push: bool, obs_noise: bool, stair_offset_m: [lo, hi]}. Offset +d means the
 robot believes the stairs are d further away than they are.
+
+Patch 85: friction_range / mass_range_kg override Unitree's ranges, and
+ramp_iterations > 0 grows pushes, observation noise (height scan included)
+and the stair offset linearly from ramp_start to full strength over that many
+training iterations of this launch (env.common_step_counter). Friction and
+mass are drawn once at start-up and are not ramped. Full-strength
+randomisation from iteration 0 (patch 84) made the policy stand about 6 cm
+further back from riser 1 and lose 18-20 cm (g1-p84 findings).
 """
 
 from __future__ import annotations
 
 import torch
 
-KEYS = {"friction", "mass", "push", "obs_noise", "stair_offset_m", "height_scan_noise_m"}
+KEYS = {"friction", "mass", "push", "obs_noise", "stair_offset_m", "height_scan_noise_m",
+        "friction_range", "mass_range_kg", "ramp_iterations", "ramp_start"}
+STEPS_PER_ITERATION = 24      # agent_cfg.StairPPORunnerCfg.num_steps_per_env
+PUSH_TERM = "push_robot"
 MAX_OFFSET_M = 0.05
 MAX_SCAN_NOISE_M = 0.10
 
@@ -58,9 +69,31 @@ def validate_domain_cfg(cfg):
     if scan > 0.0 and not out["obs_noise"]:
         raise ValueError("height_scan_noise_m needs obs_noise (policy-group corruption)")
     out["height_scan_noise_m"] = scan
+    out["friction_range"] = _pair(cfg, "friction_range", (0.3, 1.0), 0.05, 2.0)
+    out["mass_range_kg"] = _pair(cfg, "mass_range_kg", (-1.0, 3.0), -5.0, 5.0)
+    ramp = int(cfg.get("ramp_iterations", 0))
+    start = float(cfg.get("ramp_start", 0.0))
+    if ramp < 0 or not 0.0 <= start <= 1.0:
+        raise ValueError("ramp_iterations must be >= 0 and ramp_start in [0, 1]")
+    out["ramp_iterations"], out["ramp_start"] = ramp, start
     if not any(out[k] for k in ("friction", "mass", "push", "obs_noise")) and lo == hi == 0.0:
         return None
     return out
+
+
+def _pair(cfg, key, default, lo, hi):
+    a, b = (float(v) for v in cfg.get(key, default))
+    if not lo <= a <= b <= hi:
+        raise ValueError(f"{key} must satisfy {lo} <= low <= high <= {hi}")
+    return (a, b)
+
+
+def ramp_scale(dr, step: int) -> float:
+    """Randomisation strength in [ramp_start, 1] after ``step`` env steps."""
+    if not dr["ramp_iterations"]:
+        return 1.0
+    progress = min(step / (STEPS_PER_ITERATION * dr["ramp_iterations"]), 1.0)
+    return dr["ramp_start"] + (1.0 - dr["ramp_start"]) * progress
 
 
 def apply_domain_randomization(env_cfg, dr) -> None:
@@ -71,9 +104,14 @@ def apply_domain_randomization(env_cfg, dr) -> None:
 
     upstream = _UPSTREAM.EventCfg()
     if dr["friction"]:
-        env_cfg.events.physics_material = upstream.physics_material
+        term = upstream.physics_material
+        term.params["static_friction_range"] = dr["friction_range"]
+        term.params["dynamic_friction_range"] = dr["friction_range"]
+        env_cfg.events.physics_material = term
     if dr["mass"]:
-        env_cfg.events.add_base_mass = upstream.add_base_mass
+        term = upstream.add_base_mass
+        term.params["mass_distribution_params"] = dr["mass_range_kg"]
+        env_cfg.events.add_base_mass = term
     if dr["push"]:
         env_cfg.events.push_robot = upstream.push_robot
     if dr["obs_noise"]:
@@ -92,17 +130,49 @@ def stair_belief_offset(env):
 
 
 def reset_stair_belief(env, env_ids) -> None:
-    """Reset event: draw the stair position error per episode."""
+    """Reset event: apply the ramp (patch 85), then draw the stair position
+    error per episode."""
     dr = getattr(env.cfg, "domain_randomization", None)
     if not dr:
         return
+    scale = ramp_scale(dr, int(env.common_step_counter))
+    if scale != getattr(env, "_g1_dr_scale", None):
+        _apply_scale(env, dr, scale)
+        env._g1_dr_scale = scale
     lo, hi = dr["stair_offset_m"]
     if lo == 0.0 and hi == 0.0:
         return
     if getattr(env, "_g1_stair_belief_offset", None) is None:
         env._g1_stair_belief_offset = torch.zeros(env.num_envs, device=env.device)
     ids = torch.arange(env.num_envs, device=env.device) if env_ids is None else env_ids
-    env._g1_stair_belief_offset[ids] = torch.empty(len(ids), device=env.device).uniform_(lo, hi)
+    draw = torch.empty(len(ids), device=env.device).uniform_(lo * scale, hi * scale)
+    env._g1_stair_belief_offset[ids] = draw
+
+
+def scale_noise(noise, base, scale) -> None:
+    """Set a uniform noise cfg to ``scale`` times its full range ``base``."""
+    noise.n_min, noise.n_max = base[0] * scale, base[1] * scale
+
+
+def _apply_scale(env, dr, scale) -> None:
+    """Pushes and policy observation noise at ``scale`` of full strength
+    (both are read from their cfgs at every call)."""
+    if dr["push"]:
+        params = env.event_manager.get_term_cfg(PUSH_TERM).params
+        base = getattr(env, "_g1_push_range", None)
+        if base is None:
+            base = env._g1_push_range = {k: tuple(v) for k, v in params["velocity_range"].items()}
+        params["velocity_range"] = {k: (v[0] * scale, v[1] * scale) for k, v in base.items()}
+    if dr["obs_noise"]:
+        bases = getattr(env, "_g1_noise_range", None)
+        terms = env.observation_manager._group_obs_term_cfgs["policy"]
+        if bases is None:
+            bases = env._g1_noise_range = [
+                (t.noise.n_min, t.noise.n_max) if hasattr(getattr(t, "noise", None), "n_min") else None
+                for t in terms]
+        for term, base in zip(terms, bases):
+            if base is not None:
+                scale_noise(term.noise, base, scale)
 
 
 def real_stair_frame(course, targets, offset, plan_rows):

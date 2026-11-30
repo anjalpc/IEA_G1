@@ -385,6 +385,9 @@ def clean_climb_log(env, state) -> dict[str, float]:
     outcomes = dict(zip(_OUTCOMES, packed[3 + 2 * levels:]))
     log = {"frontier_cm_mean": 100.0 * packed[0], "frontier_cm_max": 100.0 * packed[1],
            "mastered_cm": 100.0 * packed[2]}
+    scale = getattr(env, "_g1_dr_scale", None)   # patch 85: randomisation ramp
+    if scale is not None:
+        log["dr_scale"] = float(scale)
     episodes = outcomes.pop("episodes")
     if episodes > 0:
         for name, value in outcomes.items():

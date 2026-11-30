@@ -11,7 +11,9 @@ def test_validate():
     assert validate_domain_cfg(None) is None
     out = validate_domain_cfg({"friction": True, "stair_offset_m": [-0.03, 0.03]})
     assert out == {"friction": True, "mass": False, "push": False, "obs_noise": False,
-                   "stair_offset_m": (-0.03, 0.03), "height_scan_noise_m": 0.0}
+                   "stair_offset_m": (-0.03, 0.03), "height_scan_noise_m": 0.0,
+                   "friction_range": (0.3, 1.0), "mass_range_kg": (-1.0, 3.0),
+                   "ramp_iterations": 0, "ramp_start": 0.0}
     legacy_off = {"enabled": False, "rigid_body_material": False, "added_mass": False,
                   "pushes": False, "observation_noise": False, "action_latency": False}
     assert validate_domain_cfg(legacy_off) is None          # every resolved config carries this
@@ -25,7 +27,7 @@ def test_validate():
 
 
 def test_offset_drawn_per_reset_and_zero_when_off():
-    env = SimpleNamespace(num_envs=4, device="cpu",
+    env = SimpleNamespace(num_envs=4, device="cpu", common_step_counter=0,
                           cfg=SimpleNamespace(domain_randomization=None))
     reset_stair_belief(env, None)
     assert stair_belief_offset(env) == 0.0
@@ -88,3 +90,58 @@ def test_height_scan_noise_needs_observation_noise():
         validate_domain_cfg({"height_scan_noise_m": 0.03})
     with pytest.raises(ValueError):
         validate_domain_cfg({"obs_noise": True, "height_scan_noise_m": 0.2})
+
+
+def test_ranges_and_ramp_validation():
+    out = validate_domain_cfg({"friction": True, "friction_range": [0.5, 1.0],
+                               "mass": True, "mass_range_kg": [-1.0, 2.0],
+                               "ramp_iterations": 4000, "ramp_start": 0.375})
+    assert out["friction_range"] == (0.5, 1.0) and out["mass_range_kg"] == (-1.0, 2.0)
+    assert out["ramp_iterations"] == 4000 and out["ramp_start"] == 0.375
+    for bad in ({"friction": True, "friction_range": [1.0, 0.5]},
+                {"mass": True, "mass_range_kg": [-9.0, 1.0]},
+                {"push": True, "ramp_iterations": -1},
+                {"push": True, "ramp_start": 1.5}):
+        with pytest.raises(ValueError):
+            validate_domain_cfg(bad)
+
+
+def test_ramp_scale():
+    from simulation.isaac_lab.g1_stairs.domain_randomization import ramp_scale
+    dr = validate_domain_cfg({"push": True, "ramp_iterations": 100})
+    assert ramp_scale(dr, 0) == 0.0
+    assert ramp_scale(dr, 24 * 50) == pytest.approx(0.5)
+    assert ramp_scale(dr, 24 * 500) == 1.0
+    dr["ramp_start"] = 0.4
+    assert ramp_scale(dr, 0) == pytest.approx(0.4)
+    assert ramp_scale(dr, 24 * 50) == pytest.approx(0.7)
+    dr["ramp_iterations"] = 0
+    assert ramp_scale(dr, 0) == 1.0
+
+
+def _ramp_env(dr, step):
+    push = SimpleNamespace(params={"velocity_range": {"x": (-0.5, 0.5), "y": (-0.5, 0.5)}})
+    noisy = SimpleNamespace(noise=SimpleNamespace(n_min=-0.2, n_max=0.2))
+    plain = SimpleNamespace(noise=None)
+    events = SimpleNamespace(get_term_cfg=lambda name: {"push_robot": push}[name])
+    obs = SimpleNamespace(_group_obs_term_cfgs={"policy": [noisy, plain]})
+    env = SimpleNamespace(num_envs=1000, device="cpu", common_step_counter=step,
+                          cfg=SimpleNamespace(domain_randomization=dr),
+                          event_manager=events, observation_manager=obs)
+    return env, push, noisy
+
+
+def test_ramp_scales_push_noise_and_offset_from_full_ranges():
+    dr = validate_domain_cfg({"push": True, "obs_noise": True, "stair_offset_m": [-0.015, 0.015],
+                              "ramp_iterations": 100})
+    env, push, noisy = _ramp_env(dr, 24 * 25)                 # a quarter of the ramp
+    reset_stair_belief(env, None)
+    assert env._g1_dr_scale == pytest.approx(0.25)
+    assert push.params["velocity_range"]["x"] == pytest.approx((-0.125, 0.125))
+    assert (noisy.noise.n_min, noisy.noise.n_max) == pytest.approx((-0.05, 0.05))
+    assert float(stair_belief_offset(env).abs().max()) <= 0.015 * 0.25 + 1e-9
+    env.common_step_counter = 24 * 1000                       # past the ramp: full, not compounded
+    reset_stair_belief(env, None)
+    assert push.params["velocity_range"]["y"] == pytest.approx((-0.5, 0.5))
+    assert (noisy.noise.n_min, noisy.noise.n_max) == pytest.approx((-0.2, 0.2))
+    assert float(stair_belief_offset(env).abs().max()) > 0.0075   # 1000 draws reach the outer half

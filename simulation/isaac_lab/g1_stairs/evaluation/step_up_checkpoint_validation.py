@@ -142,7 +142,10 @@ def apply_resolved_replay_config(env_cfg, path: Path) -> AppliedReplayConfig:
     # Patch 82: domain randomisation as recorded (or set by a replay probe).
     from simulation.isaac_lab.g1_stairs.domain_randomization import (
         apply_domain_randomization, validate_domain_cfg)
-    apply_domain_randomization(env_cfg, validate_domain_cfg(resolved.get("domain_randomization")))
+    dr = validate_domain_cfg(resolved.get("domain_randomization"))
+    if dr is not None:
+        dr["ramp_iterations"] = 0   # patch 85: replays use full strength, not the training ramp
+    apply_domain_randomization(env_cfg, dr)
 
     observations = resolved.get(
         "observations",
