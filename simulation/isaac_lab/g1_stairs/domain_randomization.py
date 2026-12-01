@@ -28,7 +28,7 @@ from __future__ import annotations
 import torch
 
 KEYS = {"friction", "mass", "push", "obs_noise", "stair_offset_m", "height_scan_noise_m",
-        "friction_range", "mass_range_kg", "ramp_iterations", "ramp_start"}
+        "friction_range", "mass_range_kg", "ramp_iterations", "ramp_start", "fixed_scale"}
 STEPS_PER_ITERATION = 24      # agent_cfg.StairPPORunnerCfg.num_steps_per_env
 PUSH_TERM = "push_robot"
 MAX_OFFSET_M = 0.05
@@ -76,6 +76,11 @@ def validate_domain_cfg(cfg):
     if ramp < 0 or not 0.0 <= start <= 1.0:
         raise ValueError("ramp_iterations must be >= 0 and ramp_start in [0, 1]")
     out["ramp_iterations"], out["ramp_start"] = ramp, start
+    # Patch 89: constant strength (replay dose-response); overrides the ramp.
+    fixed = cfg.get("fixed_scale")
+    if fixed is not None and not 0.0 < float(fixed) <= 1.0:
+        raise ValueError("fixed_scale must be in (0, 1]")
+    out["fixed_scale"] = None if fixed is None else float(fixed)
     if not any(out[k] for k in ("friction", "mass", "push", "obs_noise")) and lo == hi == 0.0:
         return None
     return out
@@ -89,7 +94,10 @@ def _pair(cfg, key, default, lo, hi):
 
 
 def ramp_scale(dr, step: int) -> float:
-    """Randomisation strength in [ramp_start, 1] after ``step`` env steps."""
+    """Randomisation strength in [ramp_start, 1] after ``step`` env steps
+    (``fixed_scale`` when set)."""
+    if dr.get("fixed_scale") is not None:
+        return dr["fixed_scale"]
     if not dr["ramp_iterations"]:
         return 1.0
     progress = min(step / (STEPS_PER_ITERATION * dr["ramp_iterations"]), 1.0)

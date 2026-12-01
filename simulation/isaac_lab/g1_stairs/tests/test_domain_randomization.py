@@ -13,7 +13,7 @@ def test_validate():
     assert out == {"friction": True, "mass": False, "push": False, "obs_noise": False,
                    "stair_offset_m": (-0.03, 0.03), "height_scan_noise_m": 0.0,
                    "friction_range": (0.3, 1.0), "mass_range_kg": (-1.0, 3.0),
-                   "ramp_iterations": 0, "ramp_start": 0.0}
+                   "ramp_iterations": 0, "ramp_start": 0.0, "fixed_scale": None}
     legacy_off = {"enabled": False, "rigid_body_material": False, "added_mass": False,
                   "pushes": False, "observation_noise": False, "action_latency": False}
     assert validate_domain_cfg(legacy_off) is None          # every resolved config carries this
@@ -119,6 +119,17 @@ def test_ramp_scale():
     assert ramp_scale(dr, 0) == 1.0
 
 
+def test_fixed_scale_overrides_ramp():
+    from simulation.isaac_lab.g1_stairs.domain_randomization import ramp_scale
+    dr = validate_domain_cfg({"obs_noise": True, "ramp_iterations": 100, "fixed_scale": 0.25})
+    assert ramp_scale(dr, 0) == 0.25 and ramp_scale(dr, 24 * 10**6) == 0.25
+    dr["ramp_iterations"] = 0                                # as replays set it
+    assert ramp_scale(dr, 0) == 0.25
+    for bad in (0.0, -0.1, 1.5):
+        with pytest.raises(ValueError):
+            validate_domain_cfg({"obs_noise": True, "fixed_scale": bad})
+
+
 def _ramp_env(dr, step):
     push = SimpleNamespace(params={"velocity_range": {"x": (-0.5, 0.5), "y": (-0.5, 0.5)}})
     noisy = SimpleNamespace(noise=SimpleNamespace(n_min=-0.2, n_max=0.2))
@@ -145,3 +156,15 @@ def test_ramp_scales_push_noise_and_offset_from_full_ranges():
     assert push.params["velocity_range"]["y"] == pytest.approx((-0.5, 0.5))
     assert (noisy.noise.n_min, noisy.noise.n_max) == pytest.approx((-0.2, 0.2))
     assert float(stair_belief_offset(env).abs().max()) > 0.0075   # 1000 draws reach the outer half
+
+
+def test_fixed_scale_applies_to_push_noise_and_offset_in_a_replay():
+    dr = validate_domain_cfg({"push": True, "obs_noise": True, "stair_offset_m": [-0.015, 0.015],
+                              "fixed_scale": 0.5})
+    dr["ramp_iterations"] = 0                                 # step_up_checkpoint_validation does this
+    env, push, noisy = _ramp_env(dr, 0)
+    reset_stair_belief(env, None)
+    assert env._g1_dr_scale == 0.5
+    assert push.params["velocity_range"]["x"] == pytest.approx((-0.25, 0.25))
+    assert (noisy.noise.n_min, noisy.noise.n_max) == pytest.approx((-0.1, 0.1))
+    assert float(stair_belief_offset(env).abs().max()) <= 0.0075 + 1e-9
