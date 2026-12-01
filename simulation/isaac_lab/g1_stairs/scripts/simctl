@@ -968,7 +968,7 @@ cd /workspace/IEA_G1
 # as seed k). Single-robot replays were GPU-bound on the A10G (3 in parallel
 # 107 s vs 55 s alone), so batching robots is the speed-up, not processes.
 cmd_traces() {
-    local USAGE="Usage: simctl traces [<checkpoint>...] [--parallel <n>] [--name <tag>] [--symmetry check|average] [--heights <m,m,...>] [--executed-clip <x>] [--residual-gate <fade_s>] [--speed <m/s>] [--raw-teacher] [--ramp <s>] [--raw-start <s>] [--clock-level <s>] [--clock-stairs <s>] [--tread1-forward <m>] [--waist-pitch-off] [--walk-in <m>] [--resync-clock] [--stop <s>] [--walk-stop <m>] [--rear-foot] [--approach-gap <m>] [--dr friction,mass,push,noise|none] [--stair-offset <m>] [--level-off] [--wait]"
+    local USAGE="Usage: simctl traces [<checkpoint>...] [--parallel <n>] [--name <tag>] [--symmetry check|average] [--heights <m,m,...>] [--executed-clip <x>] [--residual-gate <fade_s>] [--speed <m/s>] [--raw-teacher] [--ramp <s>] [--raw-start <s>] [--clock-level <s>] [--clock-stairs <s>] [--tread1-forward <m>] [--waist-pitch-off] [--walk-in <m>] [--resync-clock] [--stop <s>] [--walk-stop <m>] [--rear-foot] [--approach-gap <m>] [--dr friction,mass,push,noise,scan|none] [--stair-offset <m>] [--level-off] [--wait]"
     local CKPTS=() PARALLEL=3 NAME=traces SYM=check ONLY="" EXEC_CLIP="" GATE="" SPEED="" RAW="" RAMP="" RAW_START="" CLOCK_LEVEL="" CLOCK_STAIRS="" TREAD1="" WAIST_OFF="" WALK_IN="" RESYNC="" STOP="" WALK_STOP="" REAR="" GAP="" DR="" SOFF="" LEVEL_OFF="" WAIT=0
     while [ $# -gt 0 ]; do
         case "$1" in
@@ -1212,12 +1212,20 @@ if dr == "none":
     print("Probe: domain randomisation off", file=sys.stderr)
 if dr or soff:
     # Patch 82: Unitree's own randomisation and/or a fixed stair position error.
-    d = dict(cfg.get("domain_randomization") or {})
-    names = {"friction": "friction", "mass": "mass", "push": "push", "noise": "obs_noise"}
+    # Patch 87: exactly the listed factors (single-factor probes of a randomised
+    # run); the run's friction / mass ranges are kept, everything not listed is
+    # off. scan = noise plus the run's height scan noise.
+    run = cfg.get("domain_randomization") or {}
+    d = {k: run[k] for k in ("friction_range", "mass_range_kg") if k in run}
+    names = {"friction": "friction", "mass": "mass", "push": "push", "noise": "obs_noise", "scan": "obs_noise"}
     for item in [x for x in dr.split(",") if x]:
         if item not in names:
-            sys.exit("--dr takes a comma list of friction,mass,push,noise")
+            sys.exit("--dr takes a comma list of friction,mass,push,noise,scan")
         d[names[item]] = True
+    if "scan" in dr.split(","):
+        if not float(run.get("height_scan_noise_m", 0.0)) > 0.0:
+            sys.exit("--dr scan needs a run trained with height_scan_noise_m")
+        d["height_scan_noise_m"] = run["height_scan_noise_m"]
     if soff:
         o = float(soff)
         if not -0.05 <= o <= 0.05:
