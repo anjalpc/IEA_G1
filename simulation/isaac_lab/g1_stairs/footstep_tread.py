@@ -37,6 +37,19 @@ PRE_RISER_RADIUS_M = None
 # from +1.9 to +0.8 cm.
 PRE_RISER_WEIGHT = 1.0
 PRE_RISER_FLOOR = TREAD_QUALITY_FLOOR
+# Patch 91: short tread landings pay 0 when the heel is this far past the
+# tread's front edge (None: TREAD_QUALITY_FLOOR at the overhang limit, as
+# before). Replays g87-g90, 242 first landings on 20 cm: heel <= -1 cm 59/59
+# fell, -1..0 cm 29/48, yet both were paid 0.50-0.58; the fall comes 1.2-1.4 s
+# later, about the half-life of the 0.99 discount at 50 Hz. Set from
+# footstep_clock.tread_heel_zero_m (configure_tread_heel_zero).
+TREAD_HEEL_ZERO_M = None
+
+
+def configure_tread_heel_zero(heel_zero_m) -> None:
+    """Patch 91: grade short tread landings to 0 at ``heel_zero_m`` (None: off)."""
+    global TREAD_HEEL_ZERO_M
+    TREAD_HEEL_ZERO_M = None if heel_zero_m is None else float(heel_zero_m)
 
 
 def tread_placement_quality(*, sole_bounds, targets, feet, first_riser_x,
@@ -75,6 +88,12 @@ def tread_placement_quality(*, sole_bounds, targets, feet, first_riser_x,
     limit = torch.where(offset < 0, back, ahead)
     error = (offset.abs() / limit.clamp_min(1e-3)).clamp(0.0, 1.0)
     quality = 1.0 - (1.0 - TREAD_QUALITY_FLOOR) * error
+    if TREAD_HEEL_ZERO_M is not None:
+        # Patch 91: backwards, 1 at the target to 0 with the heel at
+        # start + TREAD_HEEL_ZERO_M (and below); forwards unchanged.
+        zero = target_x - (start + TREAD_HEEL_ZERO_M + half)
+        short = (1.0 - (-offset) / zero.clamp_min(1e-3)).clamp(0.0, 1.0)
+        quality = torch.where(offset < 0, short, quality)
     other = torch.ones_like(quality)
     if level_radius is not None:
         c = sole_centre[torch.arange(n, device=sole_centre.device), feet[:, 0].long(), :2]

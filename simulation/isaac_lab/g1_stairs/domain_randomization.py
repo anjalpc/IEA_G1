@@ -28,7 +28,8 @@ from __future__ import annotations
 import torch
 
 KEYS = {"friction", "mass", "push", "obs_noise", "stair_offset_m", "height_scan_noise_m",
-        "friction_range", "mass_range_kg", "ramp_iterations", "ramp_start", "fixed_scale"}
+        "friction_range", "mass_range_kg", "ramp_iterations", "ramp_start", "fixed_scale",
+        "ramp_max"}
 STEPS_PER_ITERATION = 24      # agent_cfg.StairPPORunnerCfg.num_steps_per_env
 PUSH_TERM = "push_robot"
 MAX_OFFSET_M = 0.05
@@ -76,6 +77,13 @@ def validate_domain_cfg(cfg):
     if ramp < 0 or not 0.0 <= start <= 1.0:
         raise ValueError("ramp_iterations must be >= 0 and ramp_start in [0, 1]")
     out["ramp_iterations"], out["ramp_start"] = ramp, start
+    # Patch 91: the ramp stops at ramp_max and holds there (training and the
+    # run's own replays). Full strength broke the 20 cm climb in p84 and p86;
+    # 0.5 kept it (p85 139100, g90).
+    top = float(cfg.get("ramp_max", 1.0))
+    if not 0.0 < top <= 1.0 or start > top:
+        raise ValueError("ramp_max must be in (0, 1] and >= ramp_start")
+    out["ramp_max"] = top
     # Patch 89: constant strength (replay dose-response); overrides the ramp.
     fixed = cfg.get("fixed_scale")
     if fixed is not None and not 0.0 < float(fixed) <= 1.0:
@@ -94,14 +102,16 @@ def _pair(cfg, key, default, lo, hi):
 
 
 def ramp_scale(dr, step: int) -> float:
-    """Randomisation strength in [ramp_start, 1] after ``step`` env steps
-    (``fixed_scale`` when set)."""
+    """Randomisation strength in [ramp_start, ramp_max] after ``step`` env
+    steps (``fixed_scale`` when set). The ramp reaches ramp_max after
+    ramp_iterations and holds; with no ramp (replays) it is ramp_max."""
     if dr.get("fixed_scale") is not None:
         return dr["fixed_scale"]
+    top = dr.get("ramp_max", 1.0)
     if not dr["ramp_iterations"]:
-        return 1.0
+        return top
     progress = min(step / (STEPS_PER_ITERATION * dr["ramp_iterations"]), 1.0)
-    return dr["ramp_start"] + (1.0 - dr["ramp_start"]) * progress
+    return dr["ramp_start"] + (top - dr["ramp_start"]) * progress
 
 
 def apply_domain_randomization(env_cfg, dr) -> None:

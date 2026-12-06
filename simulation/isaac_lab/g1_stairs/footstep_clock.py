@@ -74,7 +74,7 @@ def validate_clock_cfg(cfg) -> dict | None:
                 "period_jitter", "max_stride_m"}
     optional = {"period_stairs_per_m", "period_stairs_rise_from_m", "period_level_s",
                 "level_rewards_off", "level_rewards_start_s", "level_rewards_paid_after_climb",
-                "walk_in", "pre_riser"}
+                "walk_in", "pre_riser", "tread_heel_zero_m"}
     unknown = set(cfg) - required - optional
     if unknown:
         raise ValueError(f"unknown footstep_clock keys: {sorted(unknown)}")
@@ -126,11 +126,20 @@ def validate_clock_cfg(cfg) -> dict | None:
             raise ValueError("footstep_clock.pre_riser needs gap_m and radius_m (optional weight, floor)")
         gap, radius = float(pre["gap_m"]), float(pre["radius_m"])
         weight, floor = float(pre.get("weight", 1.0)), float(pre.get("floor", 0.5))
-        if (not 0.14 <= gap <= 0.20 or not 0.01 <= radius <= 0.125
+        # Patch 91: down to 11 cm (sole 18.1 cm: toe 2 cm before the riser,
+        # outside the 1.5 cm contact reach); 137100 stands about 13 cm back.
+        if (not 0.11 <= gap <= 0.20 or not 0.01 <= radius <= 0.125
                 or not 1.0 <= weight <= 20.0 or not 0.0 <= floor <= 0.5):
-            raise ValueError("footstep_clock.pre_riser: gap_m in [0.14, 0.20], radius_m in [0.01, 0.125], "
+            raise ValueError("footstep_clock.pre_riser: gap_m in [0.11, 0.20], radius_m in [0.01, 0.125], "
                              "weight in [1, 20], floor in [0, 0.5]")
         out_level["pre_riser"] = {"gap_m": gap, "radius_m": radius, "weight": weight, "floor": floor}
+    zero = cfg.get("tread_heel_zero_m")
+    if zero is not None:
+        # Patch 91: the planned tread-1 heel is about +1.95 cm, so the zero
+        # point must stay behind it.
+        if not -0.01 <= float(zero) <= 0.015:
+            raise ValueError("footstep_clock.tread_heel_zero_m must be in [-0.01, 0.015]")
+        out_level["tread_heel_zero_m"] = float(zero)
     from .walk_in import validate_walk_in_cfg
     walk_in = validate_walk_in_cfg(cfg.get("walk_in"))
     if walk_in is not None:

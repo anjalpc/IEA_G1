@@ -13,7 +13,8 @@ def test_validate():
     assert out == {"friction": True, "mass": False, "push": False, "obs_noise": False,
                    "stair_offset_m": (-0.03, 0.03), "height_scan_noise_m": 0.0,
                    "friction_range": (0.3, 1.0), "mass_range_kg": (-1.0, 3.0),
-                   "ramp_iterations": 0, "ramp_start": 0.0, "fixed_scale": None}
+                   "ramp_iterations": 0, "ramp_start": 0.0, "fixed_scale": None,
+                   "ramp_max": 1.0}
     legacy_off = {"enabled": False, "rigid_body_material": False, "added_mass": False,
                   "pushes": False, "observation_noise": False, "action_latency": False}
     assert validate_domain_cfg(legacy_off) is None          # every resolved config carries this
@@ -168,3 +169,21 @@ def test_fixed_scale_applies_to_push_noise_and_offset_in_a_replay():
     assert push.params["velocity_range"]["x"] == pytest.approx((-0.25, 0.25))
     assert (noisy.noise.n_min, noisy.noise.n_max) == pytest.approx((-0.1, 0.1))
     assert float(stair_belief_offset(env).abs().max()) <= 0.0075 + 1e-9
+
+
+def test_ramp_max_holds_and_caps_replays():
+    from simulation.isaac_lab.g1_stairs.domain_randomization import ramp_scale, STEPS_PER_ITERATION
+    dr = validate_domain_cfg({"push": True, "obs_noise": True, "ramp_iterations": 2000, "ramp_max": 0.5})
+    assert ramp_scale(dr, 0) == 0.0
+    assert ramp_scale(dr, STEPS_PER_ITERATION * 1000) == pytest.approx(0.25)
+    assert ramp_scale(dr, STEPS_PER_ITERATION * 2000) == pytest.approx(0.5)
+    assert ramp_scale(dr, STEPS_PER_ITERATION * 9000) == pytest.approx(0.5)   # holds
+    dr["ramp_iterations"] = 0                                               # the run's own replays
+    assert ramp_scale(dr, 0) == 0.5
+    dr["fixed_scale"] = 1.0                                                 # --dr-scale still wins
+    assert ramp_scale(dr, 0) == 1.0
+    old = validate_domain_cfg({"push": True, "ramp_iterations": 0})          # earlier runs unchanged
+    assert old["ramp_max"] == 1.0 and ramp_scale(old, 0) == 1.0
+    for bad in ({"ramp_max": 0.0}, {"ramp_max": 1.2}, {"ramp_start": 0.6, "ramp_max": 0.5}):
+        with pytest.raises(ValueError):
+            validate_domain_cfg({"push": True, **bad})

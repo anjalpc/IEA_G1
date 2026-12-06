@@ -93,6 +93,12 @@ def test_clock_cfg_validates_pre_riser():
     assert validate_clock_cfg(clock)["pre_riser"] == {"gap_m": 0.163, "radius_m": 0.02, "weight": 1.0, "floor": 0.5}
     strong = {**clock, "pre_riser": {"gap_m": 0.15, "radius_m": 0.02, "weight": 5, "floor": 0}}
     assert validate_clock_cfg(strong)["pre_riser"] == {"gap_m": 0.15, "radius_m": 0.02, "weight": 5.0, "floor": 0.0}
+    assert validate_clock_cfg({**clock, "pre_riser": {"gap_m": 0.13, "radius_m": 0.02}})["pre_riser"]["gap_m"] == 0.13
+    assert validate_clock_cfg({**clock, "tread_heel_zero_m": 0.0})["tread_heel_zero_m"] == 0.0
+    assert "tread_heel_zero_m" not in validate_clock_cfg(clock)
+    for bad_zero in (-0.02, 0.02):
+        with pytest.raises(ValueError):
+            validate_clock_cfg({**clock, "tread_heel_zero_m": bad_zero})
     for bad in ({"gap_m": 0.10, "radius_m": 0.02}, {"gap_m": 0.163}, {"gap_m": 0.163, "radius_m": 0.2},
                 {"gap_m": 0.15, "radius_m": 0.02, "weight": 50}, {"gap_m": 0.15, "radius_m": 0.02, "floor": 0.9},
                 {"gap_m": 0.15, "radius_m": 0.02, "pay": 1}):

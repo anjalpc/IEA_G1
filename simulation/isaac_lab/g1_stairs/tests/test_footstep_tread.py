@@ -209,6 +209,27 @@ class TreadPlacementQualityTests(unittest.TestCase):
             (ft.APPROACH_LAST_GAP_M, tr.APPROACH_LAST_GAP_M, tr.PRE_RISER_RADIUS_M,
              tr.PRE_RISER_WEIGHT, tr.PRE_RISER_FLOOR) = saved
 
+    def test_heel_zero_grades_short_landings_to_zero(self):
+        # Patch 91: target heel +2 cm (1.02) pays 1, heel at the edge 0, behind it 0;
+        # forward side and non-tread targets unchanged.
+        import simulation.isaac_lab.g1_stairs.footstep_tread as tr
+        before = {h: self.q(heel=h) for h in (1.03, 1.04, 1.055)}
+        saved = tr.TREAD_HEEL_ZERO_M
+        try:
+            tr.configure_tread_heel_zero(0.0)
+            self.assertAlmostEqual(self.q(heel=1.02), 1.0, places=5)
+            self.assertAlmostEqual(self.q(heel=1.01), 0.5, places=4)
+            self.assertAlmostEqual(self.q(heel=1.0), 0.0, places=5)
+            self.assertAlmostEqual(self.q(heel=0.99), 0.0, places=5)
+            for h, v in before.items():
+                self.assertAlmostEqual(self.q(heel=h), v, places=6)
+            self.assertEqual(self.q(heel=0.5, target_x=0.8), 1.0)     # approach
+            self.assertEqual(self.q(heel=0.99, riser=0.0), 1.0)       # flat tile
+            tr.configure_tread_heel_zero(None)
+            self.assertAlmostEqual(self.q(heel=0.99), 0.5, places=5)  # off: as before
+        finally:
+            tr.TREAD_HEEL_ZERO_M = saved
+
     def test_level_grading_leaves_treads_unchanged(self):
         for heel in (0.99, 1.0, 1.02, 1.04):
             self.assertAlmostEqual(self.lq(heel=heel, target_x=1.11), self.q(heel=heel), places=6)
