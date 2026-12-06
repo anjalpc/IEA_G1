@@ -5,7 +5,7 @@ schema_version: 1
 # training, fill policy_initialization.source.sha256 from the checkpoint.
 experiment:
   id: footstep_stair_clock_resume
-  purpose: Patch 86, ramped randomisation overnight run (7500 it) with a strongly paid pre-riser stance. Resume model_137100 (protected baseline, 395/420 strict at 0.5/0.7/0.9 m stops, 20 cm 30/30). The patch 85 gate (same settings, 139100) kept 20 cm 10/10 nominal but the pre-riser stance drifted from 13 to 19 cm and the 20 cm tread-1 heel fell from +1.9 to +0.8 cm; the pre-riser landing paid about 2% of acquisition. Change, pre-riser target 15 cm before riser 1, paid 5 x (1 at the target, 0 at 2 cm x error). Same ramp (pushes, observation and height scan noise, stair offset +-1.5 cm over 4000 it, 0.5 at the gate), friction 0.5-1.0, mass -1..+2 kg, 20 cm in review. Checks on 139100 (ramp 0.5, compare g85), 141100 (ramp end) and 144600, 0.7 m stop, no randomisation, pass if pre-riser stance median <= 17 cm, 20 cm tread-1 heel median >= +1.5 cm and 20 cm >= 9/10; final also under randomisation over 2-20 cm.
+  purpose: Patch 91 overnight run (8000 it, gate at 2000 it), resume model_137100 (protected baseline, 395/420). Same as the patch 85 gate (139100) except three changes for one cause, the first step onto tread 1 drifting short under randomisation. (1) Short tread landings pay 0 with the heel at the tread edge (was 0.5 at 1 cm overhang; replays g87-g90, heel <= -1 cm 59/59 fell, -1..0 cm 29/48). (2) Pre-riser stance target 13 cm (137100 stands about 13 cm; stances >= 15 cm fell 39/39 at 20 cm), default pay. (3) Randomisation ramps to 0.5 over 2000 it and holds there (ramp_max). Replays at 0.7 m of 139100 (gate, vs p85 139100 and 137100) and 145100 (held at 0.5).
   type: footstep_curriculum_bootstrap
   meaningful_stair_training: false
 inheritance:
@@ -125,11 +125,11 @@ footstep_clock:
   # clock, residual) starts from that stop (walk_in.py). Flat tiles unchanged.
   # Patch 79: pre-riser stance target and its grading (footstep_tread).
   pre_riser:
-    # Patch 86: 15 cm, paid 5 x (1 .. 0 at 2 cm); the 85 gate drifted to 19 cm.
-    gap_m: 0.15
+    # Patch 91: 13 cm (137100 stands about 13 cm; >= 15 cm fell 39/39 at 20 cm), default pay.
+    gap_m: 0.13
     radius_m: 0.02
-    weight: 5.0
-    floor: 0.0
+  # Patch 91: short tread landings pay 1 at the target to 0 with the heel at the edge.
+  tread_heel_zero_m: 0.0
   walk_in:
     enabled: true
     start_distance_m: 1.7
@@ -149,7 +149,7 @@ execution:
   # Patch 79: 3000 (about 6 h at 6.9 s/it); patch 77 ran 10500.
   # Resumed run: 11500 more iterations after the checkpoint's own (patch 63,
   # Sunday to Monday 08:00, about 21.6 h on g6; checkpoints every 50).
-  maximum_iterations: 7500
+  maximum_iterations: 8000
   training_seed: 42
 domain_randomization:
   # Patch 85: ramped from 0 (pushes, observation and height scan noise, stair
@@ -162,7 +162,8 @@ domain_randomization:
   obs_noise: true
   height_scan_noise_m: 0.03
   stair_offset_m: [-0.015, 0.015]
-  ramp_iterations: 4000
+  ramp_iterations: 2000
+  ramp_max: 0.5
   ramp_start: 0.0
 # Residual on the frozen official Unitree policy (balance_residual_control);
 # the actor sees all 688 inputs. Policy, critic, optimizer and learning rate
