@@ -5,7 +5,7 @@ schema_version: 1
 # training, fill policy_initialization.source.sha256 from the checkpoint.
 experiment:
   id: footstep_stair_clock_resume
-  purpose: Patch 91 overnight run (8000 it, gate at 2000 it), resume model_137100 (protected baseline, 395/420). Same as the patch 85 gate (139100) except three changes for one cause, the first step onto tread 1 drifting short under randomisation. (1) Short tread landings pay 0 with the heel at the tread edge (was 0.5 at 1 cm overhang; replays g87-g90, heel <= -1 cm 59/59 fell, -1..0 cm 29/48). (2) Pre-riser stance target 13 cm (137100 stands about 13 cm; stances >= 15 cm fell 39/39 at 20 cm), default pay. (3) Randomisation ramps to 0.5 over 2000 it and holds there (ramp_max). Replays at 0.7 m of 139100 (gate, vs p85 139100 and 137100) and 145100 (held at 0.5).
+  purpose: Patch 92 overnight run (7000 it, gate at 139100), resume model_137100 (protected baseline, 395/420). Same as patch 91 except one change. Long tread landings pay 0 with the toe 2 cm before the next riser (was 0.5 at the contact reach). Patch 91 graded only short landings to 0, and treads 2 and 3 landed 2-3 cm long (p91 139100 tread 2 +2.6, tread 3 +3.3; p85 139100 +0.3), the toe touching riser 3 (10 of 22 strike robots of 145100). Replays at 0.7 m of 139100 (gate, 10 robots) vs p91 139100 and 145100, p85 139100 and 137100, and of 144100 (held at 0.5).
   type: footstep_curriculum_bootstrap
   meaningful_stair_training: false
 inheritance:
@@ -130,6 +130,8 @@ footstep_clock:
     radius_m: 0.02
   # Patch 91: short tread landings pay 1 at the target to 0 with the heel at the edge.
   tread_heel_zero_m: 0.0
+  # Patch 92: long tread landings pay 1 at the target to 0 with the toe 2 cm before the next riser.
+  tread_toe_zero_m: 0.02
   walk_in:
     enabled: true
     start_distance_m: 1.7
@@ -149,7 +151,7 @@ execution:
   # Patch 79: 3000 (about 6 h at 6.9 s/it); patch 77 ran 10500.
   # Resumed run: 11500 more iterations after the checkpoint's own (patch 63,
   # Sunday to Monday 08:00, about 21.6 h on g6; checkpoints every 50).
-  maximum_iterations: 8000
+  maximum_iterations: 7000
   training_seed: 42
 domain_randomization:
   # Patch 85: ramped from 0 (pushes, observation and height scan noise, stair
