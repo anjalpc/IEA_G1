@@ -96,6 +96,11 @@ def test_clock_cfg_validates_pre_riser():
     assert validate_clock_cfg({**clock, "pre_riser": {"gap_m": 0.13, "radius_m": 0.02}})["pre_riser"]["gap_m"] == 0.13
     assert validate_clock_cfg({**clock, "tread_heel_zero_m": 0.0})["tread_heel_zero_m"] == 0.0
     assert "tread_heel_zero_m" not in validate_clock_cfg(clock)
+    assert validate_clock_cfg({**clock, "tread_toe_zero_m": 0.02})["tread_toe_zero_m"] == 0.02
+    assert "tread_toe_zero_m" not in validate_clock_cfg(clock)
+    for bad_toe in (0.01, 0.05):
+        with pytest.raises(ValueError):
+            validate_clock_cfg({**clock, "tread_toe_zero_m": bad_toe})
     for bad_zero in (-0.02, 0.02):
         with pytest.raises(ValueError):
             validate_clock_cfg({**clock, "tread_heel_zero_m": bad_zero})

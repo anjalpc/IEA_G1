@@ -44,12 +44,26 @@ PRE_RISER_FLOOR = TREAD_QUALITY_FLOOR
 # later, about the half-life of the 0.99 discount at 50 Hz. Set from
 # footstep_clock.tread_heel_zero_m (configure_tread_heel_zero).
 TREAD_HEEL_ZERO_M = None
+# Patch 92: long tread landings pay 0 when the toe is this far before the next
+# riser line (None: TREAD_QUALITY_FLOOR at the contact reach, as before). With
+# only the short side at 0, patch 91 landed treads 2 and 3 2-3 cm long
+# (replays g91, 139100 and 145100; p85 139100 +0.3), the toe 1.7-2.0 cm before
+# riser 3, where the simulated foot touches it: 10 of 22 strike robots. Set
+# from footstep_clock.tread_toe_zero_m (configure_tread_toe_zero).
+TREAD_TOE_ZERO_M = None
 
 
 def configure_tread_heel_zero(heel_zero_m) -> None:
     """Patch 91: grade short tread landings to 0 at ``heel_zero_m`` (None: off)."""
     global TREAD_HEEL_ZERO_M
     TREAD_HEEL_ZERO_M = None if heel_zero_m is None else float(heel_zero_m)
+
+
+def configure_tread_toe_zero(toe_zero_m) -> None:
+    """Patch 92: grade long tread landings to 0 with the toe ``toe_zero_m``
+    before the next riser line (None: off)."""
+    global TREAD_TOE_ZERO_M
+    TREAD_TOE_ZERO_M = None if toe_zero_m is None else float(toe_zero_m)
 
 
 def tread_placement_quality(*, sole_bounds, targets, feet, first_riser_x,
@@ -94,6 +108,12 @@ def tread_placement_quality(*, sole_bounds, targets, feet, first_riser_x,
         zero = target_x - (start + TREAD_HEEL_ZERO_M + half)
         short = (1.0 - (-offset) / zero.clamp_min(1e-3)).clamp(0.0, 1.0)
         quality = torch.where(offset < 0, short, quality)
+    if TREAD_TOE_ZERO_M is not None:
+        # Patch 92: forwards, 1 at the target to 0 with the toe at
+        # start + tread_depth - TREAD_TOE_ZERO_M (and beyond).
+        zero = (start + tread_depth - TREAD_TOE_ZERO_M - half) - target_x
+        long = (1.0 - offset / zero.clamp_min(1e-3)).clamp(0.0, 1.0)
+        quality = torch.where(offset > 0, long, quality)
     other = torch.ones_like(quality)
     if level_radius is not None:
         c = sole_centre[torch.arange(n, device=sole_centre.device), feet[:, 0].long(), :2]

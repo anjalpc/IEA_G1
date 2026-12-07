@@ -149,6 +149,10 @@ def reset_walk_in(env, env_ids):
         from .footstep_tread import configure_tread_heel_zero
         configure_tread_heel_zero(clock["tread_heel_zero_m"])
         env._g1_heel_zero_set = True
+    if clock.get("tread_toe_zero_m") is not None and not getattr(env, "_g1_toe_zero_set", False):
+        from .footstep_tread import configure_tread_toe_zero
+        configure_tread_toe_zero(clock["tread_toe_zero_m"])
+        env._g1_toe_zero_set = True
     cfg = clock.get("walk_in")
     if not cfg:
         return
