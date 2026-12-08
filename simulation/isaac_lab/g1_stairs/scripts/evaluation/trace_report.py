@@ -71,14 +71,17 @@ def _slope(ts, ys):
     return sum((t - mt) * (y - my) for t, y in zip(ts, ys)) / den if den else None
 
 
-def episode(rows, stairs):
+def episode(rows, stairs, tread=TREAD_M):
     """Per-episode measurements (course frame, first episode only).
+
+    tread: tread depth of the replay (metadata.json tread_depth_m, patch 93).
 
     stride: same foot, lift-off to touchdown (>= 6 cm); knee: mean stance
     angle; toe-out: foot yaw minus pelvis yaw in stance, outwards positive;
     landing: median peak vertical force over 6 steps after touchdown; fall:
     terminated with the base tilted > 35 deg; stall: other termination."""
     rows = [r for r in first_episode(rows) if "footstep_landing_audit" in r]
+    platform = FIRST_RISER_M + STEPS * tread
     o = rows[0]["env_origin_w"]
     ts, yaw, vx, cmd, knee = [], [], [], [], {0: [], 1: []}
     toe_out, land, steps = {0: [], 1: []}, {0: [], 1: []}, {0: [], 1: []}
@@ -101,13 +104,13 @@ def episode(rows, stairs):
             vx.append(v[0] * math.cos(h) + v[1] * math.sin(h))
             cmd.append(r["command_base_velocity"][0])
             mid = sum(bounds[f][0] + bounds[f][1] for f in (0, 1)) / 4
-            if stairs and mid >= PLATFORM_M + 0.25:
+            if stairs and mid >= platform + 0.25:
                 plat_t.append(r["episode_time_s"]); plat_yaw.append(unwrap)
         for f in (0, 1):
             heel, toe = bounds[f][0], bounds[f][1]
             centre = 0.5 * (heel + toe)
             force = r["contact_net_forces_w"][FOOT_FORCE[f]]
-            if stairs and any(abs(toe - (FIRST_RISER_M + i * TREAD_M)) < 0.06 for i in range(STEPS)):
+            if stairs and any(abs(toe - (FIRST_RISER_M + i * tread)) < 0.06 for i in range(STEPS)):
                 strikes += math.hypot(force[0], force[1]) > STRIKE_N
             if sup[f]:
                 knee[f].append(r["joint_pos_rad"][9 + f])
@@ -121,8 +124,8 @@ def episode(rows, stairs):
                 lift_t[f] = r["episode_time_s"]
             if sup[f] and not was:
                 land[f].append(max(abs(rr["contact_net_forces_w"][FOOT_FORCE[f]][2]) for rr in rows[k:k + 6]))
-                if stairs and FIRST_RISER_M <= centre < PLATFORM_M:
-                    edge = FIRST_RISER_M + TREAD_M * int((centre - FIRST_RISER_M) // TREAD_M)
+                if stairs and FIRST_RISER_M <= centre < platform:
+                    edge = FIRST_RISER_M + tread * int((centre - FIRST_RISER_M) // tread)
                     push = max(math.hypot(*rr["contact_net_forces_w"][FOOT_FORCE[f]][:2]) for rr in rows[k:k + 4])
                     nose += heel < edge and push > STRIKE_N
                 if f in lift and centre - lift[f] >= 0.06:
@@ -131,11 +134,11 @@ def episode(rows, stairs):
                     # foot landing on the hand-over frame hit the rolling target
                     # that the plan just replaced (p56 18200 robots 7, 10).
                     if (stairs and rows[k - 1]["footstep_rolling_clock"]["on_stair_plan"]
-                            and centre < PLATFORM_M + 0.15):
+                            and centre < platform + 0.15):
                         planned += 1
                         misses += not a["raw_acquisition"]
                         swing.append(r["episode_time_s"] - lift_t[f])
-                    if stairs and first_heel is None and FIRST_RISER_M <= centre < FIRST_RISER_M + TREAD_M:
+                    if stairs and first_heel is None and FIRST_RISER_M <= centre < FIRST_RISER_M + tread:
                         first_heel = 100 * (heel - FIRST_RISER_M)
     last = rows[-1]
     tilt = _tilt_deg(last["root_quat_w"])
@@ -230,7 +233,9 @@ def main(argv=None):
         ckpt, cm, seed = (int(g) for g in hit.groups())
         with path.open(encoding="utf-8") as stream:
             rows = [json.loads(line) for line in stream if line.strip()]
-        groups.setdefault(ckpt, {}).setdefault(cm, []).append((seed, episode(rows, cm > 0)))
+        meta = path.parent / "metadata.json"
+        tread = float(json.loads(meta.read_text()).get("tread_depth_m", TREAD_M)) if meta.is_file() else TREAD_M
+        groups.setdefault(ckpt, {}).setdefault(cm, []).append((seed, episode(rows, cm > 0, tread)))
     if not groups:
         print(f"no traces under {args.directory}")
         return 2

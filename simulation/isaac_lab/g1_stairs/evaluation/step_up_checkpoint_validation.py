@@ -276,6 +276,14 @@ def apply_resolved_replay_config(env_cfg, path: Path) -> AppliedReplayConfig:
     )
     stair_cfg.tread_depth = tread_depth_m
     stair_cfg.step_count = step_count
+    # Patch 93: a replay with deeper treads (simctl traces --tread-depth) keeps
+    # the course tile, so the platform gets shorter (2.85 m at 0.30 m); it must
+    # still hold the platform continuation the outcome check needs.
+    room = stair_cfg.size[0] - stair_cfg.approach_length - step_count * tread_depth_m
+    if room < stair_cfg.platform_length:
+        if room < required_platform_continuation_m + 0.5:
+            raise ValueError("tread depth leaves no room for the platform continuation")
+        stair_cfg.platform_length = room
 
     env_cfg.commands.base_velocity.ranges.lin_vel_x = (
         forward_velocity_mps,
