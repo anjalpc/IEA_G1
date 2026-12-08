@@ -5,7 +5,7 @@ schema_version: 1
 # training, fill policy_initialization.source.sha256 from the checkpoint.
 experiment:
   id: footstep_stair_clock_resume
-  purpose: Patch 92 overnight run (7000 it, gate at 139100), resume model_137100 (protected baseline, 395/420). Same as patch 91 except one change. Long tread landings pay 0 with the toe 2 cm before the next riser (was 0.5 at the contact reach). Patch 91 graded only short landings to 0, and treads 2 and 3 landed 2-3 cm long (p91 139100 tread 2 +2.6, tread 3 +3.3; p85 139100 +0.3), the toe touching riser 3 (10 of 22 strike robots of 145100). Replays at 0.7 m of 139100 (gate, 10 robots) vs p91 139100 and 145100, p85 139100 and 137100, and of 144100 (held at 0.5).
+  purpose: Diagnostic p94 (2000 it), resume model_137100. Same as the patch 92 run except no height scan noise and no stair belief offset in training (friction, mass, pushes and observation noise kept, ramp to 0.5). Question is whether the perception noises cause the low swings at 2-8 cm (p92 139100 35 of 69 tread landings short, edge clearance 0.7 cm; 137100 9 of 78, 1.5 cm). Compare the new 139100 with p92 139100 and 137100.
   type: footstep_curriculum_bootstrap
   meaningful_stair_training: false
 inheritance:
@@ -151,7 +151,7 @@ execution:
   # Patch 79: 3000 (about 6 h at 6.9 s/it); patch 77 ran 10500.
   # Resumed run: 11500 more iterations after the checkpoint's own (patch 63,
   # Sunday to Monday 08:00, about 21.6 h on g6; checkpoints every 50).
-  maximum_iterations: 7000
+  maximum_iterations: 2000
   training_seed: 42
 domain_randomization:
   # Patch 85: ramped from 0 (pushes, observation and height scan noise, stair
@@ -162,8 +162,8 @@ domain_randomization:
   mass_range_kg: [-1.0, 2.0]
   push: true
   obs_noise: true
-  height_scan_noise_m: 0.03
-  stair_offset_m: [-0.015, 0.015]
+  # p94 diagnostic: height scan noise off (was 0.03).
+  # p94 diagnostic: stair belief offset off (was [-0.015, 0.015]).
   ramp_iterations: 2000
   ramp_max: 0.5
   ramp_start: 0.0
