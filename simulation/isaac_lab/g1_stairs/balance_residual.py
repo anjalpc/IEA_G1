@@ -377,6 +377,19 @@ def residual_gate_walk_in_weight(previous, active, reset, dt, fade_in_s, fade_ou
     return torch.where(active, up, down)
 
 
+ARM_JOINTS = tuple(n for n in BODY_JOINTS if "shoulder" in n or "elbow" in n or "wrist" in n)
+
+
+def hold_arm_actions(executed, held, weight, arm_mask):
+    """Patch 95 (replay probe): arm joints blended from the executed action
+    to ``held`` by the residual gate weight; other joints unchanged.
+
+    executed, held [N,29]; weight [N] in [0, 1]; arm_mask [29] bool.
+    """
+    w = (weight[:, None] * arm_mask[None, :].to(executed.dtype))
+    return executed * (1.0 - w) + held * w
+
+
 def start_raw_mask(moving_s, moving, reset, dt, start_s):
     """Raw-teacher start (patch 66e): returns (new moving time [N], use raw [N]).
 
@@ -445,8 +458,16 @@ class FrozenBalanceResidualWrapper:
         residual_gate_walk_in_m: float = 0.6,
         residual_gate_fade_in_s: float = 0.4,
         residual_gate_resync_clock: bool = False,
+        arm_hold_during_climb: bool = False,
     ) -> None:
         self._wrapped = wrapped
+        # Patch 95: replay probe. Arms held at their pose when the climb gate
+        # starts to open, blended in with the gate (arm swing during the climb
+        # is 4-5 times the walk-in swing; does it carry balance?).
+        self._arm_hold = bool(arm_hold_during_climb)
+        if self._arm_hold and residual_gate != "after_stop":
+            raise ValueError("arm_hold_during_climb needs residual_gate after_stop")
+        self._arm_held = None
         self._start_raw_s = float(teacher_start_raw_s)
         # Patch 81: one-sided teacher until the first step lands (cap
         # teacher_start_raw_s), not for a fixed time: a 1 s command ramp
@@ -523,6 +544,7 @@ class FrozenBalanceResidualWrapper:
                 "residual_gate_walk_in_m": self._gate_walk_in_m,
                 "residual_gate_fade_in_s": self._gate_fade_in_s,
                 "residual_gate_resync_clock": self._gate_resync,
+                "arm_hold_during_climb": self._arm_hold,
                 "teacher_start_raw_s": self._start_raw_s,
                 "teacher_start_until_step": self._start_until_step,
                 "scale_by_joint": {
@@ -567,6 +589,8 @@ class FrozenBalanceResidualWrapper:
             residual_clip=self._residual_clip,
             executed_clip=self._executed_clip,
         )
+        if self._arm_hold:
+            executed_actions = self._hold_arms(executed_actions)
 
         self.last_teacher_actions = teacher_actions.detach()
         self.last_residual_actions = residual_actions.detach()
@@ -623,6 +647,19 @@ class FrozenBalanceResidualWrapper:
         env._g1_residual_gate_weight = self._gate_weight
         clip = self._residual_clip.to(residual_actions.device)
         return clamp_abs(residual_actions, clip) * self._gate_weight[:, None]
+
+
+    def _hold_arms(self, executed):
+        """Capture the executed arm action while the gate is closed; once it
+        opens, blend the arms to that captured pose (hold_arm_actions)."""
+        weight = self._gate_weight
+        if self._arm_held is None:
+            self._arm_held = executed.detach().clone()
+            mask = [name in ARM_JOINTS for name in BODY_JOINTS]
+            self._arm_mask = torch.tensor(mask, dtype=torch.bool, device=executed.device)
+        open_ = weight > 0.0
+        self._arm_held = torch.where(open_[:, None], self._arm_held, executed.detach())
+        return hold_arm_actions(executed, self._arm_held, weight, self._arm_mask)
 
 
     def _raw_start(self, policy_obs, averaged):
@@ -700,4 +737,5 @@ def wrap_balance_residual_from_config(wrapped, resolved_config: dict[str, Any]):
         residual_gate_walk_in_m=float(cfg.get("residual_gate_walk_in_m", 0.6)),
         residual_gate_fade_in_s=float(cfg.get("residual_gate_fade_in_s", 0.4)),
         residual_gate_resync_clock=bool(cfg.get("residual_gate_resync_clock", False)),
+        arm_hold_during_climb=bool(cfg.get("arm_hold_during_climb", False)),
     )

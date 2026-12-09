@@ -410,3 +410,19 @@ def test_start_step_done_needs_a_real_lift_and_landing():
     # a new move clears it
     unloaded, done = start_step_done(unloaded, done, torch.full((3,), dt), torch.ones(3, 2, dtype=torch.bool), dt)
     assert done.tolist() == [False, False, False]
+
+
+def test_hold_arm_actions_blends_only_arm_joints_by_gate_weight():
+    # Patch 95: arm-hold replay probe.
+    import torch
+    from simulation.isaac_lab.g1_stairs.balance_residual import ARM_JOINTS, hold_arm_actions
+    from simulation.isaac_lab.g1_stairs.contracts import BODY_JOINTS
+    assert len(ARM_JOINTS) == 14 and all(n in BODY_JOINTS for n in ARM_JOINTS)
+    mask = torch.tensor([n in ARM_JOINTS for n in BODY_JOINTS])
+    executed = torch.ones(3, 29)
+    held = torch.zeros(3, 29)
+    out = hold_arm_actions(executed, held, torch.tensor([0.0, 0.5, 1.0]), mask)
+    assert torch.equal(out[0], executed[0])                       # gate closed: unchanged
+    assert torch.allclose(out[1, mask], torch.full((14,), 0.5))  # half open: half way
+    assert torch.equal(out[2, mask], torch.zeros(14))             # open: held
+    assert torch.equal(out[:, ~mask], executed[:, ~mask])         # legs and waist untouched

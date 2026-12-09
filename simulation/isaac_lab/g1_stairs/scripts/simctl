@@ -968,8 +968,8 @@ cd /workspace/IEA_G1
 # as seed k). Single-robot replays were GPU-bound on the A10G (3 in parallel
 # 107 s vs 55 s alone), so batching robots is the speed-up, not processes.
 cmd_traces() {
-    local USAGE="Usage: simctl traces [<checkpoint>...] [--parallel <n>] [--name <tag>] [--symmetry check|average] [--heights <m,m,...>] [--executed-clip <x>] [--residual-gate <fade_s>] [--speed <m/s>] [--raw-teacher] [--ramp <s>] [--raw-start <s>] [--clock-level <s>] [--clock-stairs <s>] [--tread1-forward <m>] [--waist-pitch-off] [--walk-in <m>] [--resync-clock] [--stop <s>] [--walk-stop <m>] [--rear-foot] [--approach-gap <m>] [--dr friction,mass,push,noise,scan|none] [--dr-like <run>] [--dr-scale <0-1>] [--stair-offset <m>] [--tread-depth <m>] [--level-off] [--wait]"
-    local CKPTS=() PARALLEL=3 NAME=traces SYM=check ONLY="" EXEC_CLIP="" GATE="" SPEED="" RAW="" RAMP="" RAW_START="" CLOCK_LEVEL="" CLOCK_STAIRS="" TREAD1="" WAIST_OFF="" WALK_IN="" RESYNC="" STOP="" WALK_STOP="" REAR="" GAP="" DR="" DR_LIKE="" DR_SCALE="" SOFF="" TREAD_DEPTH="" LEVEL_OFF="" WAIT=0
+    local USAGE="Usage: simctl traces [<checkpoint>...] [--parallel <n>] [--name <tag>] [--symmetry check|average] [--heights <m,m,...>] [--executed-clip <x>] [--residual-gate <fade_s>] [--speed <m/s>] [--raw-teacher] [--ramp <s>] [--raw-start <s>] [--clock-level <s>] [--clock-stairs <s>] [--tread1-forward <m>] [--waist-pitch-off] [--walk-in <m>] [--resync-clock] [--stop <s>] [--walk-stop <m>] [--rear-foot] [--approach-gap <m>] [--dr friction,mass,push,noise,scan|none] [--dr-like <run>] [--dr-scale <0-1>] [--stair-offset <m>] [--tread-depth <m>] [--arm-hold] [--level-off] [--wait]"
+    local CKPTS=() PARALLEL=3 NAME=traces SYM=check ONLY="" EXEC_CLIP="" GATE="" SPEED="" RAW="" RAMP="" RAW_START="" CLOCK_LEVEL="" CLOCK_STAIRS="" TREAD1="" WAIST_OFF="" WALK_IN="" RESYNC="" STOP="" WALK_STOP="" REAR="" GAP="" DR="" DR_LIKE="" DR_SCALE="" SOFF="" TREAD_DEPTH="" ARM_HOLD="" LEVEL_OFF="" WAIT=0
     while [ $# -gt 0 ]; do
         case "$1" in
             --parallel) PARALLEL="${2:?$USAGE}"; shift 2 ;;
@@ -1031,6 +1031,8 @@ cmd_traces() {
             --stair-offset) SOFF="${2:?$USAGE}"; shift 2 ;;
             # Patch 93: replay on treads of this depth (trained on 0.25 m).
             --tread-depth) TREAD_DEPTH="${2:?$USAGE}"; shift 2 ;;
+            # Patch 95: arms held at their pose when the climb gate opens.
+            --arm-hold) ARM_HOLD=1; shift ;;
             # Probe: footstep / clock rewards unpaid on level ground (patch 68).
             --level-off) LEVEL_OFF=1; shift ;;
             [0-9]*) CKPTS+=("$1"); shift ;;
@@ -1068,7 +1070,7 @@ cmd_traces() {
     CFG="experiments/g1_stairs/runs/${RUN_ID}/resolved_config.yaml"
     EVAL="experiments/g1_stairs/outputs/evaluation/${NAME}/${RUN_ID}"
     [ -f "$CFG" ] || { echo "Resolved config not found: $CFG" >&2; exit 1; }
-    if [ -n "$EXEC_CLIP$GATE$SPEED$RAW$RAMP$RAW_START$CLOCK_LEVEL$CLOCK_STAIRS$TREAD1$WAIST_OFF$WALK_IN$RESYNC$STOP$WALK_STOP$REAR$GAP$DR$DR_LIKE$DR_SCALE$SOFF$TREAD_DEPTH$LEVEL_OFF" ]; then
+    if [ -n "$EXEC_CLIP$GATE$SPEED$RAW$RAMP$RAW_START$CLOCK_LEVEL$CLOCK_STAIRS$TREAD1$WAIST_OFF$WALK_IN$RESYNC$STOP$WALK_STOP$REAR$GAP$DR$DR_LIKE$DR_SCALE$SOFF$TREAD_DEPTH$ARM_HOLD$LEVEL_OFF" ]; then
         [ "$NAME" != traces ] || { echo "probe options (--executed-clip --residual-gate --speed --raw-teacher --ramp) need --name <tag> (keeps probe traces apart)" >&2; exit 1; }
         mkdir -p "$EVAL"
         local LIKE_CFG=""
@@ -1076,9 +1078,9 @@ cmd_traces() {
             LIKE_CFG="experiments/g1_stairs/runs/${DR_LIKE}/resolved_config.yaml"
             [ -f "$LIKE_CFG" ] || { echo "--dr-like: resolved config not found: $LIKE_CFG" >&2; exit 1; }
         fi
-        python3 - "$CFG" "$EVAL/resolved_config_probe.yaml" "$EXEC_CLIP" "$GATE" "$SPEED" "$RAW" "$RAMP" "$RAW_START" "$CLOCK_LEVEL" "$LEVEL_OFF" "$CLOCK_STAIRS" "$TREAD1" "$WAIST_OFF" "$WALK_IN" "$RESYNC" "$STOP" "$WALK_STOP" "$REAR" "$GAP" "$DR" "$SOFF" "$LIKE_CFG" "$DR_SCALE" "$TREAD_DEPTH" <<'PY' || exit 1
+        python3 - "$CFG" "$EVAL/resolved_config_probe.yaml" "$EXEC_CLIP" "$GATE" "$SPEED" "$RAW" "$RAMP" "$RAW_START" "$CLOCK_LEVEL" "$LEVEL_OFF" "$CLOCK_STAIRS" "$TREAD1" "$WAIST_OFF" "$WALK_IN" "$RESYNC" "$STOP" "$WALK_STOP" "$REAR" "$GAP" "$DR" "$SOFF" "$LIKE_CFG" "$DR_SCALE" "$TREAD_DEPTH" "$ARM_HOLD" <<'PY' || exit 1
 import sys, yaml
-cfg = yaml.safe_load(open(sys.argv[1])); clip, gate, speed, raw, ramp, raw_start, clock_level, level_off, clock_stairs, tread1, waist_off, walk_in, resync, stop, walk_stop, rear, gap, dr, soff, like_cfg, dr_scale, tread_depth = sys.argv[3:25]
+cfg = yaml.safe_load(open(sys.argv[1])); clip, gate, speed, raw, ramp, raw_start, clock_level, level_off, clock_stairs, tread1, waist_off, walk_in, resync, stop, walk_stop, rear, gap, dr, soff, like_cfg, dr_scale, tread_depth, arm_hold = sys.argv[3:26]
 ctl = cfg.get("balance_residual_control")
 if not isinstance(ctl, dict) or "executed_clip" not in ctl:
     sys.exit("run has no balance_residual_control.executed_clip")
@@ -1277,6 +1279,11 @@ if tread_depth:
         sys.exit("--tread-depth must be in [0.20, 0.35] m (trained 0.25)")
     print(f"Probe: tread depth {cfg['terrain']['tread_depth_m']} -> {t} m (plan targets and the stair_geometry observation follow it)", file=sys.stderr)
     cfg["terrain"]["tread_depth_m"] = t
+if arm_hold:
+    if cfg["balance_residual_control"].get("residual_gate") != "after_stop":
+        sys.exit("--arm-hold needs the run's residual_gate after_stop")
+    cfg["balance_residual_control"]["arm_hold_during_climb"] = True
+    print("Probe: arms held at their pose when the climb gate opens", file=sys.stderr)
 yaml.safe_dump(cfg, open(sys.argv[2], "w"), sort_keys=False)
 PY
         CFG="$EVAL/resolved_config_probe.yaml"
