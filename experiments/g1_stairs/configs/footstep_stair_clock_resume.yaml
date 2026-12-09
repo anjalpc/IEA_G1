@@ -5,7 +5,7 @@ schema_version: 1
 # training, fill policy_initialization.source.sha256 from the checkpoint.
 experiment:
   id: footstep_stair_clock_resume
-  purpose: Diagnostic p94 (2000 it), resume model_137100. Same as the patch 92 run except no height scan noise and no stair belief offset in training (friction, mass, pushes and observation noise kept, ramp to 0.5). Question is whether the perception noises cause the low swings at 2-8 cm (p92 139100 35 of 69 tread landings short, edge clearance 0.7 cm; 137100 9 of 78, 1.5 cm). Compare the new 139100 with p92 139100 and 137100.
+  purpose: Control p96 (2000 it), resume model_137100. Same as the p94 run but with no domain randomisation at all (friction, mass, pushes, observation noise off). Question is whether continued training itself, not the randomisation, causes the low swings at 2-8 cm (137100 9 of 78 tread landings short; p92 139100 35 of 69; p94 139100 28 of 70). Compare the new 139100 with p94 139100, p92 139100 and 137100.
   type: footstep_curriculum_bootstrap
   meaningful_stair_training: false
 inheritance:
@@ -156,12 +156,12 @@ execution:
 domain_randomization:
   # Patch 85: ramped from 0 (pushes, observation and height scan noise, stair
   # offset) over ramp_iterations; friction and mass drawn once at start-up.
-  friction: true
+  friction: false  # p96 control: off (was true)
   friction_range: [0.5, 1.0]
-  mass: true
+  mass: false  # p96 control: off (was true)
   mass_range_kg: [-1.0, 2.0]
-  push: true
-  obs_noise: true
+  push: false  # p96 control: off (was true)
+  obs_noise: false  # p96 control: off (was true)
   # p94 diagnostic: height scan noise off (was 0.03).
   # p94 diagnostic: stair belief offset off (was [-0.015, 0.015]).
   ramp_iterations: 2000
