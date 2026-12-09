@@ -1265,8 +1265,16 @@ if gap:
     g = float(gap)
     if not 0.14 <= g < 0.20:
         sys.exit("--approach-gap must be in [0.14, 0.20) m (default 0.20)")
-    print(f"Probe: pre-riser stance target {g * 100:.0f} cm before the riser (default 20)", file=sys.stderr)
-    cfg.setdefault("replay", {})["approach_last_gap_m"] = g
+    pre = (cfg.get("footstep_clock") or {}).get("pre_riser")
+    if pre:
+        # Patch 96: walk_in.reset_walk_in re-applies footstep_clock.pre_riser at
+        # the first reset and would overwrite the replay constant, so set the
+        # run's own pre-riser gap instead.
+        print(f"Probe: pre-riser stance target {pre['gap_m'] * 100:.1f} -> {g * 100:.1f} cm before the riser", file=sys.stderr)
+        pre["gap_m"] = g
+    else:
+        print(f"Probe: pre-riser stance target {g * 100:.0f} cm before the riser (default 20)", file=sys.stderr)
+        cfg.setdefault("replay", {})["approach_last_gap_m"] = g
 if rear:
     w = (cfg.get("footstep_clock") or {}).get("walk_in") or {}
     if not w.get("enabled"):
