@@ -5,7 +5,7 @@ schema_version: 1
 # training, fill policy_initialization.source.sha256 from the checkpoint.
 experiment:
   id: footstep_stair_clock_resume
-  purpose: Run A (2000 it), resume model_137100. Same as p97 (pushes and observation noise, ramp to 0.5, friction and mass off) plus patch 98, a tread or stop landing only counts with the toe at least 3 cm before the riser ahead. Question is whether this removes the riser-3 toe strikes at 12-18 cm (p97 139100 tread-2 toe gap 2.2 cm, 65 strike frames, 121 of 140 strict) without heel or robustness losses. Compare the new 139100 with p97 139100.
+  purpose: Run B (3500 it), resume model_137100. Same as p97 (pushes and observation noise, ramp to 0.5, friction and mass off) plus patch 99, foot_stumble counts any foot with more than 50 N horizontal contact force (the trace_report strike threshold) instead of Unitree's 4x vertical rule, which saw 6 of p97's 65 strike frames. Run A's landing toe clearance is off. Gate at 139100 against p97 139100, final 140600.
   type: footstep_curriculum_bootstrap
   meaningful_stair_training: false
 inheritance:
@@ -132,8 +132,6 @@ footstep_clock:
   tread_heel_zero_m: 0.0
   # Patch 92: long tread landings pay 1 at the target to 0 with the toe 2 cm before the next riser.
   tread_toe_zero_m: 0.02
-  # Patch 98: tread and stop landings count only with the toe at least 3 cm before the riser ahead.
-  landing_toe_clearance_m: 0.03
   walk_in:
     enabled: true
     start_distance_m: 1.7
@@ -153,7 +151,7 @@ execution:
   # Patch 79: 3000 (about 6 h at 6.9 s/it); patch 77 ran 10500.
   # Resumed run: 11500 more iterations after the checkpoint's own (patch 63,
   # Sunday to Monday 08:00, about 21.6 h on g6; checkpoints every 50).
-  maximum_iterations: 2000
+  maximum_iterations: 3500
   training_seed: 42
 domain_randomization:
   # Patch 85: ramped from 0 (pushes, observation and height scan noise, stair
@@ -407,3 +405,7 @@ reward_experiment:
         residual_magnitude: -0.5
 launch_gates:
   allow_launch: true
+reward_parameters:
+  foot_stumble:
+    # Patch 99: horizontal normal force above 50 N on an ankle roll link, loaded or not.
+    horizontal_threshold_n: 50.0
