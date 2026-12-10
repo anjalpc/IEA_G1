@@ -287,6 +287,25 @@ class FootStumbleTests(unittest.TestCase):
         self.assertEqual([round(v, 6) for v in out.tolist()], [1.0, 0.0, 0.0, 1.0])
 
 
+    def test_threshold_counts_loaded_toe_pressing_a_riser(self):
+        # Patch 99: p97's riser-3 strikes are loaded (88 N horizontal, 227 N
+        # vertical): invisible to the 4x rule, counted with a 50 N threshold.
+        from types import SimpleNamespace
+        from simulation.isaac_lab.g1_stairs.footstep_rewards import foot_stumble
+        forces = torch.tensor([
+            [[-88., 0., 227.], [0., 0., 300.]],   # loaded toe pressing a riser
+            [[-60., 0., 0.], [0., 0., 300.]],     # swing toe into a riser
+            [[0., 0., 450.], [0., 0., 0.]],       # flat stance (normal force only)
+            [[-50., 0., 10.], [40., 0., 5.]],     # at or below the threshold
+        ])
+        env = SimpleNamespace(step_dt=0.02, scene=SimpleNamespace(sensors={
+            "contact_forces": SimpleNamespace(data=SimpleNamespace(net_forces_w=forces))}))
+        cfg = SimpleNamespace(name="contact_forces", body_ids=[0, 1])
+        old = foot_stumble(env, cfg) * env.step_dt
+        new = foot_stumble(env, cfg, horizontal_threshold_n=50.0) * env.step_dt
+        self.assertEqual([round(v, 6) for v in old.tolist()], [0.0, 1.0, 0.0, 1.0])
+        self.assertEqual([round(v, 6) for v in new.tolist()], [1.0, 1.0, 0.0, 0.0])
+
 class StanceKneeBendTests(unittest.TestCase):
     def test_charges_scheduled_stance_knees_beyond_the_limit_on_rows(self):
         from simulation.isaac_lab.g1_stairs.footstep_rewards import (

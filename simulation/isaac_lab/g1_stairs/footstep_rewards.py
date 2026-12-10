@@ -228,7 +228,7 @@ def swing_clearance(sole_bottom, ground, goal, swing, cap=None,
     return (fraction * swing).sum(dim=-1)
 
 
-def foot_stumble(env, sensor_cfg):
+def foot_stumble(env, sensor_cfg, horizontal_threshold_n=None):
     """Unitree's feet_stumble (unitree_rl_lab mdp): 1 per step while a foot's
     horizontal contact force exceeds 4x its vertical force (a foot pushing
     into a vertical face). Event scaled: weight = cost per contact step.
@@ -236,11 +236,23 @@ def foot_stumble(env, sensor_cfg):
     Run 20261031_083022 (model_2499): active in 1.2% of stair steps (swing
     toes driven into riser faces, up to 1.8 kN), never on flat ground or for
     the Unitree prior.
+
+    Patch 99: with ``horizontal_threshold_n`` set (reward_parameters in the
+    experiment YAML), a foot counts when its
+    horizontal force alone exceeds it, loaded or not. net_forces_w holds
+    normal forces only (no friction), so horizontal force means a riser face
+    or tread edge. p97 139100 at 12-18 cm: the 4x rule saw 6 of the 65 frames
+    trace_report counts as strikes (horizontal > 50 N with the toe at a riser;
+    loaded toes pressing riser 3: 88 N against 227 N vertical, medians); loaded
+    feet on flat ground never exceed 50 N (0 of 26,872 frames).
     """
     sensor = env.scene.sensors[sensor_cfg.name]
     forces = sensor.data.net_forces_w[:, sensor_cfg.body_ids]
     horizontal = torch.linalg.vector_norm(forces[..., :2], dim=-1)
-    hit = (horizontal > 4.0 * forces[..., 2].abs()) & (horizontal > 1.0)
+    if horizontal_threshold_n is None:
+        hit = (horizontal > 4.0 * forces[..., 2].abs()) & (horizontal > 1.0)
+    else:
+        hit = horizontal > float(horizontal_threshold_n)
     return _per_event(env, hit.any(dim=-1).to(forces.dtype))
 
 

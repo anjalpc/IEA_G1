@@ -1411,7 +1411,10 @@ class FootstepRewardsCfg(StairRewardsCfg):
         self.foot_stumble = RewTerm(
             func=footstep_rewards.foot_stumble, weight=-1.0,
             params={"sensor_cfg": SceneEntityCfg(
-                "contact_forces", body_names=".*ankle_roll.*")},
+                "contact_forces", body_names=".*ankle_roll.*"),
+                # Patch 99: None keeps Unitree's 4x rule; set from
+                # reward_parameters.foot_stumble.horizontal_threshold_n.
+                "horizontal_threshold_n": None},
         )
         self.residual_magnitude = RewTerm(
             func=footstep_rewards.residual_magnitude, weight=-1.0

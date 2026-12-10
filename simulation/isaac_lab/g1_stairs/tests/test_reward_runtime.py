@@ -852,3 +852,24 @@ if __name__ == "__main__":
         self.assertEqual(params["high_riser_full_m"], 0.18)
         self.assertEqual(params["free_forward_velocity_mps"], 0.20)
         self.assertEqual(params["full_penalty_forward_velocity_mps"], 0.70)
+
+
+class FootStumbleThresholdOverrideTests(unittest.TestCase):
+    def test_reward_parameters_set_the_patch_99_threshold(self):
+        # Patch 99: env_cfg declares horizontal_threshold_n (None = Unitree's
+        # 4x rule) so reward_parameters.foot_stumble may override it.
+        from types import SimpleNamespace
+        from simulation.isaac_lab.g1_stairs.reward_runtime import _apply_reward_parameter_overrides
+        source = (Path(__file__).resolve().parents[1] / "env_cfg.py").read_text()
+        block = source[source.index("self.foot_stumble = RewTerm("):]
+        self.assertIn('"horizontal_threshold_n": None', block[:block.index("self.residual_magnitude")])
+        term = SimpleNamespace(params={"sensor_cfg": object(), "horizontal_threshold_n": None})
+        rewards = SimpleNamespace(foot_stumble=term)
+        _apply_reward_parameter_overrides(
+            rewards, {"foot_stumble": -1.0},
+            {"reward_parameters": {"foot_stumble": {"horizontal_threshold_n": 50.0}}})
+        self.assertEqual(term.params["horizontal_threshold_n"], 50.0)
+        with self.assertRaises(ValueError):
+            _apply_reward_parameter_overrides(
+                rewards, {"foot_stumble": -1.0},
+                {"reward_parameters": {"foot_stumble": {"threshold": 50.0}}})
