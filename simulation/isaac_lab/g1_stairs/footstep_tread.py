@@ -51,12 +51,27 @@ TREAD_HEEL_ZERO_M = None
 # riser 3, where the simulated foot touches it: 10 of 22 strike robots. Set
 # from footstep_clock.tread_toe_zero_m (configure_tread_toe_zero).
 TREAD_TOE_ZERO_M = None
+# Patch 98: training acceptance needs the toe at least this far before the
+# next riser line on every tread, and before the first riser at the stop (None:
+# toe up to the riser line on treads, SPOT_TOE_CLEARANCE_M at the stop, as
+# before). p97 139100 landed tread 2 at 12-18 cm with the toe 2.2 cm before
+# riser 3 (median), where its grading pay ends, and 26 of 33 riser-3 strike
+# events were that loaded toe; the policy lands at whatever limit acceptance
+# sets (patches 38, 53). Set from footstep_clock.landing_toe_clearance_m.
+LANDING_TOE_CLEARANCE_M = None
 
 
 def configure_tread_heel_zero(heel_zero_m) -> None:
     """Patch 91: grade short tread landings to 0 at ``heel_zero_m`` (None: off)."""
     global TREAD_HEEL_ZERO_M
     TREAD_HEEL_ZERO_M = None if heel_zero_m is None else float(heel_zero_m)
+
+
+def configure_landing_toe_clearance(clearance_m) -> None:
+    """Patch 98: accept tread and stop landings only with the toe
+    ``clearance_m`` before the riser ahead (None: off)."""
+    global LANDING_TOE_CLEARANCE_M
+    LANDING_TOE_CLEARANCE_M = None if clearance_m is None else float(clearance_m)
 
 
 def configure_tread_toe_zero(toe_zero_m) -> None:
@@ -141,7 +156,8 @@ def qualified_tread_mask(*, sole_bounds, vertical_force, targets, feet, valid,
     full_sole=False (training advancement): treads: heel at most
     TREAD_HEEL_OVERHANG_M over the front edge and, below a further riser, toe
     not past it; spot: centre on the cell and toe SPOT_TOE_CLEARANCE_M before
-    the first riser; platform targets: centre at or past their cell start
+    the first riser (both toe limits LANDING_TOE_CLEARANCE_M when set, patch
+    98); platform targets: centre at or past their cell start
     (an overshoot on the platform still completes the plan; patch 59 for the
     first platform target).
     Both require the sole flat on that level, loaded, and inside the course.
@@ -202,8 +218,10 @@ def qualified_tread_mask(*, sole_bounds, vertical_force, targets, feet, valid,
         k = index[:, None]
         tread = (k >= 0) & (k < step_count)
         heel_on = x_min >= start[:, None] - TREAD_HEEL_OVERHANG_M
-        toe_clear = (k >= step_count - 1) | (x_max <= end[:, None])
-        spot_toe = x_max <= first_riser_x[:, None] - SPOT_TOE_CLEARANCE_M
+        clearance = LANDING_TOE_CLEARANCE_M
+        toe_clear = (k >= step_count - 1) | (x_max <= end[:, None] - (clearance or 0.0))
+        spot_toe = x_max <= first_riser_x[:, None] - (
+            SPOT_TOE_CLEARANCE_M if clearance is None else clearance)
         in_cell = torch.where(
             tread, heel_on & toe_clear,
             torch.where(k < 0, in_cell & spot_toe,

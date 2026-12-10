@@ -34,6 +34,30 @@ class TreadTests(unittest.TestCase):
         self.assertEqual(qualified_tread_mask(**x).tolist(),[[False,False]])
         self.assertEqual(qualified_tread_mask(**x,full_sole=False).tolist(),[[True,False]])
 
+    def test_landing_toe_clearance_on_treads_and_at_the_stop(self):
+        # Patch 98: toe 2.5 cm before riser 2 (tread 1) and before riser 1 (stop)
+        # is accepted as before, rejected with a 3 cm clearance; 3.5 cm passes both.
+        import simulation.isaac_lab.g1_stairs.footstep_tread as tr
+        from simulation.isaac_lab.g1_stairs.footstep_tensor import APPROACH_LAST_GAP_M
+        x = self.setup(); x['sole_bounds'][0, 0, 0:2] = torch.tensor([1.04, 1.225])
+        stop = self.setup(); stop['targets'][0, 0, 0] = 1.0 - APPROACH_LAST_GAP_M
+        stop['targets'][0, 0, 2] = 0.0
+        stop['sole_bounds'][0, 0] = torch.tensor([0.79, 0.975, .04, .12, 0., 0.])
+        stop['approach_steps'] = 1
+        self.assertEqual(qualified_tread_mask(**x, full_sole=False).tolist(), [[True, False]])
+        self.assertEqual(qualified_tread_mask(**stop, full_sole=False).tolist(), [[True, False]])
+        saved = tr.LANDING_TOE_CLEARANCE_M
+        try:
+            tr.configure_landing_toe_clearance(0.03)
+            self.assertEqual(qualified_tread_mask(**x, full_sole=False).tolist(), [[False, False]])
+            self.assertEqual(qualified_tread_mask(**stop, full_sole=False).tolist(), [[False, False]])
+            x['sole_bounds'][0, 0, 0:2] = torch.tensor([1.03, 1.215])
+            stop['sole_bounds'][0, 0, 0:2] = torch.tensor([0.78, 0.965])
+            self.assertEqual(qualified_tread_mask(**x, full_sole=False).tolist(), [[True, False]])
+            self.assertEqual(qualified_tread_mask(**stop, full_sole=False).tolist(), [[True, False]])
+        finally:
+            tr.LANDING_TOE_CLEARANCE_M = saved
+
     def test_platform_overshoot_accepted_on_both_platform_targets(self):
         # Patch 59: platform 1 (1.75-2.00) and platform 2 (2.00-2.25) both
         # accept a landing past the cell; behind the cell start is rejected.

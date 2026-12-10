@@ -75,7 +75,7 @@ def validate_clock_cfg(cfg) -> dict | None:
     optional = {"period_stairs_per_m", "period_stairs_rise_from_m", "period_level_s",
                 "level_rewards_off", "level_rewards_start_s", "level_rewards_paid_after_climb",
                 "walk_in", "pre_riser", "tread_heel_zero_m",
-                "tread_toe_zero_m"}
+                "tread_toe_zero_m", "landing_toe_clearance_m"}
     unknown = set(cfg) - required - optional
     if unknown:
         raise ValueError(f"unknown footstep_clock keys: {sorted(unknown)}")
@@ -148,6 +148,13 @@ def validate_clock_cfg(cfg) -> dict | None:
         if not 0.015 <= float(toe) <= 0.04:
             raise ValueError("footstep_clock.tread_toe_zero_m must be in [0.015, 0.04]")
         out_level["tread_toe_zero_m"] = float(toe)
+    clearance = cfg.get("landing_toe_clearance_m")
+    if clearance is not None:
+        # Patch 98: the simulated toe touches a riser 1.4-2.0 cm before it;
+        # the planned toe is about 4.75 cm before the next riser.
+        if not 0.02 <= float(clearance) <= 0.04:
+            raise ValueError("footstep_clock.landing_toe_clearance_m must be in [0.02, 0.04]")
+        out_level["landing_toe_clearance_m"] = float(clearance)
     from .walk_in import validate_walk_in_cfg
     walk_in = validate_walk_in_cfg(cfg.get("walk_in"))
     if walk_in is not None:
