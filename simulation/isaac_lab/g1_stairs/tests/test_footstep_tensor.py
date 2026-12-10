@@ -202,15 +202,34 @@ if __name__ == '__main__':
     unittest.main()
 
 
-class Tread1ProbeTests(unittest.TestCase):
-    def test_probe_moves_only_tread_one(self):
+class TreadShiftProbeTests(unittest.TestCase):
+    def shifted(self, shift, idx):
         from simulation.isaac_lab.g1_stairs import footstep_tensor as ft
-        idx = torch.tensor([0, 1, 2, 3])
-        base = ft.tread_target_x(torch.tensor(1.0), torch.tensor(0.25), idx, 3)
-        torch.testing.assert_close(base, torch.tensor([1.11, 1.36, 1.61, 1.875]))
         try:
-            ft.TREAD1_TARGET_FORWARD_M = 0.015
-            moved = ft.tread_target_x(torch.tensor(1.0), torch.tensor(0.25), idx, 3)
+            ft.TREAD_TARGET_SHIFT_M = shift
+            return ft.tread_target_x(torch.tensor(1.0), torch.tensor(0.25), idx, 3)
         finally:
-            ft.TREAD1_TARGET_FORWARD_M = 0.0
-        torch.testing.assert_close(moved - base, torch.tensor([0.015, 0.0, 0.0, 0.0]))
+            ft.TREAD_TARGET_SHIFT_M = ()
+
+    def test_probe_moves_only_the_named_treads(self):
+        idx = torch.tensor([0, 1, 2, 3])
+        base = self.shifted((), idx)
+        torch.testing.assert_close(base, torch.tensor([1.11, 1.36, 1.61, 1.875]))
+        torch.testing.assert_close(self.shifted((0.015,), idx) - base, torch.tensor([0.015, 0.0, 0.0, 0.0]))
+        torch.testing.assert_close(self.shifted((0.0, -0.015), idx) - base, torch.tensor([0.0, -0.015, 0.0, 0.0]))
+
+    def test_shifted_target_still_qualifies_its_tread(self):
+        from simulation.isaac_lab.g1_stairs import footstep_tensor as ft
+        from simulation.isaac_lab.g1_stairs.footstep_tread import qualified_tread_mask
+        x = dict(sole_bounds=torch.tensor([[[1.27, 1.40, .04, .12, .4, .4], [0., .1, -.12, -.04, 0., 0.]]]),
+                 vertical_force=torch.tensor([[110., 110.]]),
+                 targets=torch.tensor([[[1.345, .08, .4, 0.], [1.61, -.08, .6, 0.]]]),
+                 feet=torch.tensor([[0, 1]]), valid=torch.ones((1, 2), dtype=torch.bool),
+                 first_riser_x=torch.tensor([1.]), tread_depth=torch.tensor([.25]),
+                 riser_height=torch.tensor([.2]), step_count=3, half_width=.6, full_sole=False)
+        self.assertEqual(qualified_tread_mask(**x).tolist(), [[False, False]])  # off the nominal grid
+        try:
+            ft.TREAD_TARGET_SHIFT_M = (0.0, -0.015)
+            self.assertEqual(qualified_tread_mask(**x).tolist(), [[True, False]])
+        finally:
+            ft.TREAD_TARGET_SHIFT_M = ()

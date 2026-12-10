@@ -558,21 +558,24 @@ def main() -> None:
         render_mode=None if args.trace_only else "rgb_array",
     )
 
-    # Patch 74b probe: tread-1 target moved forward (replay only). The task is
+    # Patch 74b/97 probe: tread targets moved (replay only). The task is
     # registered as isaac_lab.g1_stairs.*, a different module object from
     # simulation.isaac_lab.g1_stairs.*, so set every loaded copy (patch 74b
     # set only the latter and had no effect). Targets are recomputed each step.
-    tread1_forward = float(((resolved_config or {}).get("replay") or {}).get("tread1_target_forward_m", 0.0))
-    if tread1_forward:
-        if not 0.0 < tread1_forward <= 0.03:
-            raise SystemExit("replay.tread1_target_forward_m must be in (0, 0.03] m")
+    replay_cfg = (resolved_config or {}).get("replay") or {}
+    if "tread1_target_forward_m" in replay_cfg:
+        raise SystemExit("replay.tread1_target_forward_m was replaced by tread_target_shift_m (patch 97)")
+    shift = tuple(float(s) for s in replay_cfg.get("tread_target_shift_m", ()))
+    if shift:
+        if len(shift) > 3 or not any(shift) or any(abs(s) > 0.03 for s in shift):
+            raise SystemExit("replay.tread_target_shift_m: 1-3 entries in [-0.03, 0.03] m, not all zero")
         mods = [n for n, m in list(sys.modules.items())
-                if n.endswith("g1_stairs.footstep_tensor") and hasattr(m, "TREAD1_TARGET_FORWARD_M")]
+                if n.endswith("g1_stairs.footstep_tensor") and hasattr(m, "TREAD_TARGET_SHIFT_M")]
         if not any(n.startswith("isaac_lab.") for n in mods):
             raise SystemExit(f"probe: env footstep_tensor module not loaded (found {mods})")
         for n in mods:
-            sys.modules[n].TREAD1_TARGET_FORWARD_M = tread1_forward
-        print(f"[INFO] Probe: tread-1 target {tread1_forward * 100:.1f} cm forward in {mods}", flush=True)
+            sys.modules[n].TREAD_TARGET_SHIFT_M = shift
+        print(f"[INFO] Probe: tread target shift {[round(s * 100, 1) for s in shift]} cm in {mods}", flush=True)
 
     # Patch 78c probe: last approach (pre-riser stance) target closer to the
     # riser. footstep_tread imports the constant by value, so set it there too.
