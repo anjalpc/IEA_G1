@@ -179,13 +179,18 @@ CLEAN_CLIMB_MIN_ATTEMPTS = 100  # window episodes before a height can count as m
 REVIEW_WEIGHT_FLOOR = 0.1      # review weight of a height at clean rate 1 (patch 62)
 CLEAN_CLIMB_KEYS = {"enabled", "type", "initial_level", "mastered_level",
                     "mastered_clean_rate", "max_levels_ahead"}
+# Patch 101 (optional): a frontier env that climbs the top height cleanly is
+# sent to a random height in 1..top (Rudin et al. 2021, Isaac Lab
+# terrain_levels_vel), so practice spreads to where the policy still fails
+# instead of half the envs staying at the top height for good.
+CLEAN_CLIMB_OPTIONAL_KEYS = {"resample_after_top_clean"}
 # Episode outcome counters (stair episodes, windowed), logged as shares.
 _OUTCOMES = ("episodes", "clean", *VIOLATIONS, "failed", "not_climbed")
 
 
 def validate_clean_climb_cfg(cfg, heights) -> dict:
     """Normalised ``terrain.curriculum`` for ``type: clean_climb``."""
-    unknown = set(cfg) - CLEAN_CLIMB_KEYS
+    unknown = set(cfg) - CLEAN_CLIMB_KEYS - CLEAN_CLIMB_OPTIONAL_KEYS
     if unknown:
         raise ValueError(f"unknown clean_climb curriculum keys: {sorted(unknown)}")
     missing = CLEAN_CLIMB_KEYS - set(cfg)
@@ -209,8 +214,14 @@ def validate_clean_climb_cfg(cfg, heights) -> dict:
                          "at most max_levels_ahead above mastered_level")
     if not 0.0 < rate <= 1.0:
         raise ValueError("terrain.curriculum.mastered_clean_rate must be in (0, 1]")
-    return {"initial_level": initial, "mastered_level": mastered,
-            "mastered_clean_rate": rate, "max_levels_ahead": ahead}
+    out = {"initial_level": initial, "mastered_level": mastered,
+           "mastered_clean_rate": rate, "max_levels_ahead": ahead}
+    resample = cfg.get("resample_after_top_clean", False)
+    if not isinstance(resample, bool):
+        raise ValueError("terrain.curriculum.resample_after_top_clean must be true or false")
+    if resample:
+        out["resample_after_top_clean"] = True
+    return out
 
 
 class CleanClimbState:
@@ -268,17 +279,22 @@ def review_weights(attempts, clean, mastered, minimum=CLEAN_CLIMB_MIN_ATTEMPTS,
     return torch.where(keep, (1.0 - rate).clamp_min(0.0) + floor, torch.zeros_like(rate))
 
 
-def next_levels(level, role, success, climbed, completed, mastered, top, ahead, weights=None):
+def next_levels(level, role, success, climbed, completed, mastered, top, ahead, weights=None,
+                resample_top=False):
     """New level per env from its role and episode outcome.
 
     flat: 0. review: drawn from 1..mastered, uniformly or by ``weights``
     ([levels], zero outside 1..mastered). frontier: +1 after a clean climb,
     -1 after an episode without a completed climb, within
-    [1, min(top, mastered + ahead)].
+    [1, min(top, mastered + ahead)]; with ``resample_top`` a clean climb at
+    that cap sends the env to a uniform random height in 1..cap (patch 101).
     """
     cap = torch.clamp(mastered + ahead, max=top)
     step = success.long() - (completed & ~climbed).long()
     frontier = torch.minimum(torch.clamp(level + step, min=1), cap)
+    if resample_top:
+        drawn = torch.randint(0, 1 << 30, level.shape, device=level.device) % cap + 1
+        frontier = torch.where(success & (level >= cap), drawn, frontier)
     if weights is None:
         review = torch.randint(0, 1 << 30, level.shape, device=level.device) % mastered + 1
     else:
@@ -296,6 +312,7 @@ def clean_climb_levels(
     max_levels_ahead: int,
     asset_name: str = "robot",
     minimum_upright_gravity_z: float = 0.75,
+    resample_after_top_clean: bool = False,
 ) -> dict[str, float]:
     """Curriculum term (patch 57); runs first in ``_reset_idx``, so the
     episode's clock state, terminations and robot pose are still those of
@@ -352,7 +369,8 @@ def clean_climb_levels(
                                       state.mastered_initial, mastered_clean_rate)
 
     new = next_levels(old, role, success, climbed, judged, state.mastered, top, max_levels_ahead,
-                      review_weights(state.attempts, state.clean, state.mastered))
+                      review_weights(state.attempts, state.clean, state.mastered),
+                      resample_top=resample_after_top_clean)
     start = torch.where(role == FLAT, torch.zeros_like(old),
                         torch.where(role == REVIEW, new,
                                     torch.full_like(old, min(initial_level, top))))

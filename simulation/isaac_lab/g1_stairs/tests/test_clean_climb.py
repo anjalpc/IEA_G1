@@ -251,6 +251,50 @@ class CleanClimbCurriculumTests(unittest.TestCase):
             tc.validate_clean_climb_cfg(missing, HEIGHTS)
 
 
+class ResampleAfterTopCleanTests(unittest.TestCase):
+    def test_top_clean_climb_goes_to_a_random_height(self):
+        # Patch 101: frontier envs at the cap that climb cleanly are re-drawn
+        # over 1..cap; a failed or unclean top climb and lower levels behave as before.
+        torch.manual_seed(0)
+        n = 4000
+        level = torch.full((n,), 10)
+        role = torch.full((n,), tc.FRONTIER)
+        yes = torch.ones(n, dtype=torch.bool)
+        no = torch.zeros(n, dtype=torch.bool)
+        drawn = tc.next_levels(level, role, yes, yes, yes, torch.tensor(10), 10, 2, resample_top=True)
+        self.assertEqual(sorted(set(drawn.tolist())), list(range(1, 11)))
+        counts = torch.bincount(drawn, minlength=11)[1:].float()
+        self.assertLess((counts.max() - counts.min()).item() / n, 0.05)      # about uniform
+        stay = tc.next_levels(level, role, no, yes, yes, torch.tensor(10), 10, 2, resample_top=True)
+        self.assertEqual(set(stay.tolist()), {10})                            # unclean climb stays
+        down = tc.next_levels(level, role, no, no, yes, torch.tensor(10), 10, 2, resample_top=True)
+        self.assertEqual(set(down.tolist()), {9})                             # no climb moves down
+        lower = tc.next_levels(torch.full((n,), 5), role, yes, yes, yes, torch.tensor(10), 10, 2,
+                               resample_top=True)
+        self.assertEqual(set(lower.tolist()), {6})                            # below the cap: +1
+        old = tc.next_levels(level, role, yes, yes, yes, torch.tensor(10), 10, 2)
+        self.assertEqual(set(old.tolist()), {10})                             # default unchanged
+
+    def test_config_flag_reaches_the_term(self):
+        good = {"enabled": True, "type": "clean_climb", **PARAMS}
+        self.assertNotIn("resample_after_top_clean", tc.validate_clean_climb_cfg(good, HEIGHTS))
+        on = tc.validate_clean_climb_cfg({**good, "resample_after_top_clean": True}, HEIGHTS)
+        self.assertEqual(on, {**PARAMS, "resample_after_top_clean": True})
+        with self.assertRaises(ValueError):
+            tc.validate_clean_climb_cfg({**good, "resample_after_top_clean": "yes"}, HEIGHTS)
+        env, terrain, _, clock = make_env(8)
+        params = dict(PARAMS, initial_level=10, mastered_level=10)
+        tc.clean_climb_levels(env, torch.arange(8), **params, resample_after_top_clean=True)
+        clock.climbed[:] = True
+        torch.manual_seed(1)
+        seen = set()
+        for _ in range(20):
+            terrain.terrain_levels[[2, 3, 6, 7]] = 10
+            tc.clean_climb_levels(env, torch.tensor([2, 3, 6, 7]), **params, resample_after_top_clean=True)
+            seen |= set(terrain.terrain_levels[[2, 3, 6, 7]].tolist())
+        self.assertGreater(len(seen), 3)
+        self.assertTrue(seen <= set(range(1, 11)))
+
 if __name__ == "__main__":
     unittest.main()
 
