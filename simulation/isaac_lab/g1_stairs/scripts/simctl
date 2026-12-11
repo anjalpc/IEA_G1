@@ -1385,7 +1385,7 @@ PY
 }
 
 cmd_video() {
-    local VIDEO_USAGE="Usage: simctl video <checkpoint> [--height <m>] [--seed <n>] [--trace-only] [--markers] [--residual-gate <fade_s>] [--speed <m/s>] [--raw-teacher] [--ramp <s>] [--raw-start <s>]"
+    local VIDEO_USAGE="Usage: simctl video <checkpoint> [--height <m>] [--seed <n>] [--trace-only] [--markers] [--residual-gate <fade_s>] [--speed <m/s>] [--raw-teacher] [--ramp <s>] [--raw-start <s>] [--dr friction,mass,push,noise] [--dr-scale <0-1>]"
     if [ $# -lt 1 ]; then
         echo "$VIDEO_USAGE"
         exit 1
@@ -1407,9 +1407,25 @@ cmd_video() {
     RAMP=""
     RAW_START=""
     PROBE_SUFFIX=""
+    # Patch 100: videos show the nominal world (no randomisation) unless --dr
+    # lists factors, so a pushed robot is never mistaken for normal behaviour.
+    DR=""
+    DR_SCALE=""
 
     while [ $# -gt 0 ]; do
         case "$1" in
+            --dr)
+                [ $# -ge 2 ] || { echo "$VIDEO_USAGE"; exit 1; }
+                DR="$2"
+                PROBE_SUFFIX="${PROBE_SUFFIX}_dr-${2//,/-}"
+                shift 2
+                ;;
+            --dr-scale)
+                [ $# -ge 2 ] || { echo "$VIDEO_USAGE"; exit 1; }
+                DR_SCALE="$2"
+                PROBE_SUFFIX="${PROBE_SUFFIX}_s${2/./p}"
+                shift 2
+                ;;
             --height)
                 [ $# -ge 2 ] || { echo "$VIDEO_USAGE"; exit 1; }
                 HEIGHT="$2"
@@ -1529,12 +1545,36 @@ cmd_video() {
         exit 1
     fi
 
-    if [ -n "$GATE$SPEED$RAW$RAMP$RAW_START" ]; then
-        local PROBE="${REPO}/experiments/g1_stairs/outputs/videos/${RUN_ID}/resolved_config_probe${GATE_SUFFIX}${SPEED_SUFFIX}${PROBE_SUFFIX}.yaml"
-        mkdir -p "$(dirname "$PROBE")"
-        python3 - "$RESOLVED_CONFIG" "$PROBE" "$GATE" "$SPEED" "$RAW" "$RAMP" "$RAW_START" <<'PY' || exit 1
+    # Always a probe: at least the randomisation setting differs from the run.
+    local PROBE="${REPO}/experiments/g1_stairs/outputs/videos/${RUN_ID}/resolved_config_probe${GATE_SUFFIX}${SPEED_SUFFIX}${PROBE_SUFFIX}.yaml"
+    mkdir -p "$(dirname "$PROBE")"
+    python3 - "$RESOLVED_CONFIG" "$PROBE" "$GATE" "$SPEED" "$RAW" "$RAMP" "$RAW_START" "$DR" "$DR_SCALE" <<'PY' || exit 1
 import sys, yaml
-cfg = yaml.safe_load(open(sys.argv[1])); gate, speed, raw, ramp, raw_start = sys.argv[3:8]
+cfg = yaml.safe_load(open(sys.argv[1])); gate, speed, raw, ramp, raw_start, dr, dr_scale = sys.argv[3:10]
+if dr_scale and not dr:
+    sys.exit("--dr-scale needs --dr <factors>")
+if not dr:
+    if cfg.get("domain_randomization"):
+        print("Video: domain randomisation off (nominal world; add --dr to show disturbances)", file=sys.stderr)
+    cfg["domain_randomization"] = None
+else:
+    # Same factor semantics as simctl traces --dr (patch 87): exactly the listed
+    # factors, the run's friction / mass ranges kept, everything else off.
+    run = cfg.get("domain_randomization") or {}
+    d = {k: run[k] for k in ("friction_range", "mass_range_kg") if k in run}
+    names = {"friction": "friction", "mass": "mass", "push": "push", "noise": "obs_noise"}
+    for item in [x for x in dr.split(",") if x]:
+        if item not in names:
+            sys.exit("--dr takes a comma list of friction,mass,push,noise")
+        d[names[item]] = True
+    if (d.get("friction") and "friction_range" not in d) or (d.get("mass") and "mass_range_kg" not in d):
+        sys.exit("--dr friction / mass need a run trained with friction_range / mass_range_kg")
+    if dr_scale:
+        if not 0.0 < float(dr_scale) <= 1.0:
+            sys.exit("--dr-scale must be in (0, 1]")
+        d["fixed_scale"] = float(dr_scale)
+    cfg["domain_randomization"] = d
+    print(f"Video: domain randomisation {d}", file=sys.stderr)
 if gate:
     fade = float(gate)
     if not 0.0 < fade <= 5.0:
@@ -1582,8 +1622,7 @@ if raw_start:
     ctl["teacher_start_until_step"] = step
 yaml.safe_dump(cfg, open(sys.argv[2], "w"), sort_keys=False)
 PY
-        RESOLVED_CONFIG="$PROBE"
-    fi
+    RESOLVED_CONFIG="$PROBE"
 
     CONTAINER_RESOLVED_CONFIG="${RESOLVED_CONFIG/$REPO/\/workspace\/IEA_G1}"
 
@@ -1614,6 +1653,7 @@ PYTASK
     echo "View:       side"
     echo "Seed:       $SEED"
     echo "Mode:       ${TRACE_MODE#--}"
+    echo "Randomisation: ${DR:-off (nominal)}${DR_SCALE:+, scale $DR_SCALE}"
     if [ -n "$HEIGHT" ]; then
         echo "Height:     $HEIGHT m"
     fi
