@@ -1142,6 +1142,7 @@ def main() -> None:
     env = wrap_balance_residual_from_config(
         env,
         resolved_config,
+        training=True,
     )
 
     env = InstrumentedRslRlVecEnvWrapper(env)

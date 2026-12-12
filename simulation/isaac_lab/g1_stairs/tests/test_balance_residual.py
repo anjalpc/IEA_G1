@@ -448,3 +448,19 @@ def test_knee_target_floor_range_is_checked():
     from simulation.isaac_lab.g1_stairs.balance_residual import FrozenBalanceResidualWrapper
     with pytest.raises(ValueError, match="knee_target_floor_rad"):
         FrozenBalanceResidualWrapper(object(), scale_by_joint={}, knee_target_floor_rad=-0.2)
+
+
+def test_knee_floor_ramp_starts_at_the_stop_and_holds_the_final_value():
+    # Patch 103: knee floor ramped in during training.
+    from simulation.isaac_lab.g1_stairs.balance_residual import KNEE_HARD_STOP_RAD, knee_floor_at
+    assert knee_floor_at(0.0, 0, 0) == 0.0                     # no ramp (replays): final value
+    assert knee_floor_at(0.0, 1000, 0) == KNEE_HARD_STOP_RAD   # start: the hard stop, no change
+    assert abs(knee_floor_at(0.0, 1000, 24 * 500) - KNEE_HARD_STOP_RAD / 2) < 1e-9
+    assert knee_floor_at(0.0, 1000, 24 * 5000) == 0.0          # held after the ramp
+
+
+def test_knee_floor_ramp_needs_a_floor():
+    import pytest
+    from simulation.isaac_lab.g1_stairs.balance_residual import FrozenBalanceResidualWrapper
+    with pytest.raises(ValueError, match="knee_floor_ramp_iterations"):
+        FrozenBalanceResidualWrapper(object(), scale_by_joint={}, knee_floor_ramp_iterations=100)
