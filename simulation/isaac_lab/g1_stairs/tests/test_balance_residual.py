@@ -426,3 +426,25 @@ def test_hold_arm_actions_blends_only_arm_joints_by_gate_weight():
     assert torch.allclose(out[1, mask], torch.full((14,), 0.5))  # half open: half way
     assert torch.equal(out[2, mask], torch.zeros(14))             # open: held
     assert torch.equal(out[:, ~mask], executed[:, ~mask])         # legs and waist untouched
+
+
+def test_floor_knee_actions_raises_only_knees_below_the_floor():
+    # Patch 102: knee target floor.
+    from simulation.isaac_lab.g1_stairs.balance_residual import KNEE_JOINTS, floor_knee_actions
+    ids = [BODY_JOINTS.index(n) for n in KNEE_JOINTS]
+    assert ids == [9, 10]
+    executed = torch.full((2, 29), -3.0)
+    executed[1, ids] = torch.tensor([0.5, -1.0])
+    out = floor_knee_actions(executed, -1.2, ids)
+    assert torch.allclose(out[0, ids], torch.tensor([-1.2, -1.2]))  # below the floor: raised
+    assert torch.allclose(out[1, ids], torch.tensor([0.5, -1.0]))  # above: unchanged
+    other = [i for i in range(29) if i not in ids]
+    assert torch.equal(out[:, other], executed[:, other])          # other joints untouched
+    assert executed[0, 9].item() == -3.0                           # input not modified
+
+
+def test_knee_target_floor_range_is_checked():
+    import pytest
+    from simulation.isaac_lab.g1_stairs.balance_residual import FrozenBalanceResidualWrapper
+    with pytest.raises(ValueError, match="knee_target_floor_rad"):
+        FrozenBalanceResidualWrapper(object(), scale_by_joint={}, knee_target_floor_rad=-0.2)
