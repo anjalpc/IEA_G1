@@ -5,7 +5,7 @@ schema_version: 1
 # training, fill policy_initialization.source.sha256 from the checkpoint.
 experiment:
   id: footstep_stair_clock_resume
-  purpose: Run C (2000 it), resume run B model_140600. Same as run B (pushes and observation noise held at 0.5, foot_stumble on horizontal force over 50 N) plus patch 101, a frontier env that climbs the top height cleanly is sent to a random height instead of staying at 20 cm (about 69 percent of stair practice at 20 cm before, about 11 percent expected). Question is whether more practice at 2-18 cm removes the remaining single strikes without losing 20 cm. Compare the new 142600 with run B 140600.
+  purpose: Run D (2000 it), resume run C model_142600. Same as run C plus patch 103, knee targets kept at or above a floor that rises from the hard stop to 0.0 rad over 1500 iterations. 142600 has the knee at its stop in 6.6 percent of climb frames; a zero-shot floor removed that but lost 15-20 cm (floor 0.0 105 of 140, floor -0.04 121 of 140). Question is whether training with the floor relearns the high steps with a bent knee. Compare the new 144600 with 142600.
   type: footstep_curriculum_bootstrap
   meaningful_stair_training: false
 inheritance:
@@ -176,8 +176,8 @@ domain_randomization:
 policy_initialization:
   type: rsl_rl_training_resume
   source:
-    path: /workspace/IEA_G1/experiments/g1_stairs/logs/rsl_rl/unitree_iea_g1_29dof_stairs_v0/footstep_stair_clock_resume_20261210_202616/model_140600.pt
-    sha256: 836fe4ba19a46928078c5190db2f9024952a1b990fc2056805a6d9d338552d7e
+    path: /workspace/IEA_G1/experiments/g1_stairs/logs/rsl_rl/unitree_iea_g1_29dof_stairs_v0/footstep_stair_clock_resume_20261212_062918/model_142600.pt
+    sha256: 86994333bfa5355d8a75f6665d5fc3908ea20e353e835d7e28ba6c0f52d0fde3
   critic_initialization: restored
   optimizer_initialization: restored
   locomotion_observations: 480
@@ -188,6 +188,10 @@ policy_initialization:
   stair_observations: 688
   actions: 29
 balance_residual_control:
+  # Patch 102/103: knee targets never below this angle (hard stop -0.087). Ramped in from the stop
+  # over the first 1500 iterations; replays and deployment use the final value.
+  knee_target_floor_rad: 0.0
+  knee_floor_ramp_iterations: 1500
   enabled: true
   teacher_onnx: /workspace/unitree_rl_lab/deploy/robots/g1_29dof/config/policy/velocity/v0/exported/policy.onnx
   teacher_observation_dim: 480
