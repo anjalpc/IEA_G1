@@ -5,7 +5,7 @@ schema_version: 1
 # training, fill policy_initialization.source.sha256 from the checkpoint.
 experiment:
   id: footstep_stair_clock_resume
-  purpose: Run B (3500 it), resume model_137100. Same as p97 (pushes and observation noise, ramp to 0.5, friction and mass off) plus patch 99, foot_stumble counts any foot with more than 50 N horizontal contact force (the trace_report strike threshold) instead of Unitree's 4x vertical rule, which saw 6 of p97's 65 strike frames. Run A's landing toe clearance is off. Gate at 139100 against p97 139100, final 140600.
+  purpose: Run C (2000 it), resume run B model_140600. Same as run B (pushes and observation noise held at 0.5, foot_stumble on horizontal force over 50 N) plus patch 101, a frontier env that climbs the top height cleanly is sent to a random height instead of staying at 20 cm (about 69 percent of stair practice at 20 cm before, about 11 percent expected). Question is whether more practice at 2-18 cm removes the remaining single strikes without losing 20 cm. Compare the new 142600 with run B 140600.
   type: footstep_curriculum_bootstrap
   meaningful_stair_training: false
 inheritance:
@@ -69,6 +69,8 @@ terrain:
     mastered_clean_rate: 0.5
     # Frontier at most this many heights above the highest mastered one.
     max_levels_ahead: 2
+    # Patch 101: a frontier env that climbs the top height cleanly goes to a random height (Rudin 2021).
+    resample_after_top_clean: true
 command:
   terrain_split:
     # Forward walking and turning only for this stage; no backwards or
@@ -151,7 +153,7 @@ execution:
   # Patch 79: 3000 (about 6 h at 6.9 s/it); patch 77 ran 10500.
   # Resumed run: 11500 more iterations after the checkpoint's own (patch 63,
   # Sunday to Monday 08:00, about 21.6 h on g6; checkpoints every 50).
-  maximum_iterations: 3500
+  maximum_iterations: 2000
   training_seed: 42
 domain_randomization:
   # Patch 85: ramped from 0 (pushes, observation and height scan noise, stair
@@ -166,7 +168,7 @@ domain_randomization:
   # p94 diagnostic: stair belief offset off (was [-0.015, 0.015]).
   ramp_iterations: 2000
   ramp_max: 0.5
-  ramp_start: 0.0
+  ramp_start: 0.5  # run C: randomisation already at 0.5 in 140600, hold it
 # Residual on the frozen official Unitree policy (balance_residual_control);
 # the actor sees all 688 inputs. Policy, critic, optimizer and learning rate
 # are restored from the checkpoint (training_resume.py checks the SHA256);
@@ -174,8 +176,8 @@ domain_randomization:
 policy_initialization:
   type: rsl_rl_training_resume
   source:
-    path: /workspace/IEA_G1/experiments/g1_stairs/logs/rsl_rl/unitree_iea_g1_29dof_stairs_v0/footstep_stair_clock_resume_20261124_131453/model_137100.pt
-    sha256: 71de38f6c9904ef8ce288429c7b39407d24564d43137ef28b7305d1980bbb75d
+    path: /workspace/IEA_G1/experiments/g1_stairs/logs/rsl_rl/unitree_iea_g1_29dof_stairs_v0/footstep_stair_clock_resume_20261210_202616/model_140600.pt
+    sha256: 836fe4ba19a46928078c5190db2f9024952a1b990fc2056805a6d9d338552d7e
   critic_initialization: restored
   optimizer_initialization: restored
   locomotion_observations: 480
