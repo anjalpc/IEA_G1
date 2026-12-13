@@ -397,14 +397,14 @@ KNEE_HARD_STOP_RAD = -0.087
 STEPS_PER_ITERATION = 24  # agent_cfg num_steps_per_env, as domain_randomization
 
 
-def knee_floor_at(final_rad, ramp_iterations, step, start_rad=KNEE_HARD_STOP_RAD):
-    """Patch 103: knee floor [rad] after ``step`` env steps. Linear from
-    ``start_rad`` (the hard stop: no change to the trained behaviour) to
-    ``final_rad`` over ``ramp_iterations``, then held; no ramp gives final."""
+def ramped(start, final, ramp_iterations, step):
+    """Patches 103/104: value after ``step`` env steps, linear from ``start``
+    (chosen so the first iterations match the resumed policy) to ``final``
+    over ``ramp_iterations``, then held; no ramp (replays) gives final."""
     if not ramp_iterations:
-        return final_rad
+        return final
     progress = min(step / (STEPS_PER_ITERATION * ramp_iterations), 1.0)
-    return start_rad + (final_rad - start_rad) * progress
+    return start + (final - start) * progress
 
 
 def floor_knee_actions(executed, floor_raw, knee_ids):
@@ -491,6 +491,8 @@ class FrozenBalanceResidualWrapper:
         arm_hold_during_climb: bool = False,
         knee_target_floor_rad: float | None = None,
         knee_floor_ramp_iterations: int = 0,
+        arm_hold_fraction: float | None = None,
+        arm_hold_ramp_iterations: int = 0,
     ) -> None:
         self._wrapped = wrapped
         # Patch 102: lowest knee target [rad]; None keeps the old behaviour.
@@ -504,9 +506,19 @@ class FrozenBalanceResidualWrapper:
         # Patch 95: replay probe. Arms held at their pose when the climb gate
         # starts to open, blended in with the gate (arm swing during the climb
         # is 4-5 times the walk-in swing; does it carry balance?).
-        self._arm_hold = bool(arm_hold_during_climb)
+        # Patch 104: hold only a fraction of the way (arm_hold_fraction in [0, 1],
+        # 1.0 = patch 95), optionally ramped in from 0 during training.
+        if arm_hold_fraction is not None and arm_hold_during_climb:
+            raise ValueError("give arm_hold_during_climb or arm_hold_fraction, not both")
+        self._arm_fraction = 1.0 if arm_hold_during_climb else (None if arm_hold_fraction is None else float(arm_hold_fraction))
+        if self._arm_fraction is not None and not 0.0 <= self._arm_fraction <= 1.0:
+            raise ValueError("arm_hold_fraction must be in [0, 1]")
+        self._arm_ramp = int(arm_hold_ramp_iterations)
+        if self._arm_ramp < 0 or (self._arm_ramp and self._arm_fraction is None):
+            raise ValueError("arm_hold_ramp_iterations must be >= 0 and needs arm_hold_fraction")
+        self._arm_hold = self._arm_fraction is not None
         if self._arm_hold and residual_gate != "after_stop":
-            raise ValueError("arm_hold_during_climb needs residual_gate after_stop")
+            raise ValueError("arm hold needs residual_gate after_stop")
         self._arm_held = None
         self._start_raw_s = float(teacher_start_raw_s)
         # Patch 81: one-sided teacher until the first step lands (cap
@@ -585,6 +597,8 @@ class FrozenBalanceResidualWrapper:
                 "residual_gate_fade_in_s": self._gate_fade_in_s,
                 "residual_gate_resync_clock": self._gate_resync,
                 "arm_hold_during_climb": self._arm_hold,
+                "arm_hold_fraction": self._arm_fraction,
+                "arm_hold_ramp_iterations": self._arm_ramp,
                 "knee_target_floor_rad": self._knee_floor_rad,
                 "knee_floor_ramp_iterations": self._knee_floor_ramp,
                 "teacher_start_raw_s": self._start_raw_s,
@@ -696,7 +710,7 @@ class FrozenBalanceResidualWrapper:
     def _knee_floor_raw_value(self):
         """Knee floor in raw action units: (floor - default) / action scale,
         from the robot's default pose and the JointPositionAction scale; the
-        floor follows the training ramp (knee_floor_at) when one is set."""
+        floor follows the training ramp (ramped) when one is set."""
         env = self.unwrapped
         if self._knee_default is None:
             robot = env.scene["robot"]
@@ -708,7 +722,7 @@ class FrozenBalanceResidualWrapper:
             self._knee_scale = float(env.cfg.actions.JointPositionAction.scale)
             self._knee_ids = [BODY_JOINTS.index(n) for n in KNEE_JOINTS]
             print(f"[balance_residual] knee target floor {self._knee_floor_rad:+.3f} rad, ramp {self._knee_floor_ramp} iterations (default {self._knee_default:.3f}, scale {self._knee_scale})", flush=True)
-        floor = knee_floor_at(self._knee_floor_rad, self._knee_floor_ramp, int(env.common_step_counter))
+        floor = ramped(KNEE_HARD_STOP_RAD, self._knee_floor_rad, self._knee_floor_ramp, int(env.common_step_counter))
         return (floor - self._knee_default) / self._knee_scale
 
     def _hold_arms(self, executed):
@@ -721,7 +735,8 @@ class FrozenBalanceResidualWrapper:
             self._arm_mask = torch.tensor(mask, dtype=torch.bool, device=executed.device)
         open_ = weight > 0.0
         self._arm_held = torch.where(open_[:, None], self._arm_held, executed.detach())
-        return hold_arm_actions(executed, self._arm_held, weight, self._arm_mask)
+        fraction = ramped(0.0, self._arm_fraction, self._arm_ramp, int(self.unwrapped.common_step_counter))
+        return hold_arm_actions(executed, self._arm_held, weight * fraction, self._arm_mask)
 
 
     def _raw_start(self, policy_obs, averaged):
@@ -803,4 +818,6 @@ def wrap_balance_residual_from_config(wrapped, resolved_config: dict[str, Any], 
         arm_hold_during_climb=bool(cfg.get("arm_hold_during_climb", False)),
         knee_target_floor_rad=cfg.get("knee_target_floor_rad"),
         knee_floor_ramp_iterations=int(cfg.get("knee_floor_ramp_iterations", 0)) if training else 0,
+        arm_hold_fraction=cfg.get("arm_hold_fraction"),
+        arm_hold_ramp_iterations=int(cfg.get("arm_hold_ramp_iterations", 0)) if training else 0,
     )

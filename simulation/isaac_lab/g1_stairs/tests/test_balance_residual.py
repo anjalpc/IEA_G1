@@ -450,13 +450,34 @@ def test_knee_target_floor_range_is_checked():
         FrozenBalanceResidualWrapper(object(), scale_by_joint={}, knee_target_floor_rad=-0.2)
 
 
-def test_knee_floor_ramp_starts_at_the_stop_and_holds_the_final_value():
-    # Patch 103: knee floor ramped in during training.
-    from simulation.isaac_lab.g1_stairs.balance_residual import KNEE_HARD_STOP_RAD, knee_floor_at
-    assert knee_floor_at(0.0, 0, 0) == 0.0                     # no ramp (replays): final value
-    assert knee_floor_at(0.0, 1000, 0) == KNEE_HARD_STOP_RAD   # start: the hard stop, no change
-    assert abs(knee_floor_at(0.0, 1000, 24 * 500) - KNEE_HARD_STOP_RAD / 2) < 1e-9
-    assert knee_floor_at(0.0, 1000, 24 * 5000) == 0.0          # held after the ramp
+def test_ramped_starts_at_start_and_holds_the_final_value():
+    # Patches 103/104: knee floor and arm hold ramped in during training.
+    from simulation.isaac_lab.g1_stairs.balance_residual import KNEE_HARD_STOP_RAD, ramped
+    assert ramped(KNEE_HARD_STOP_RAD, 0.0, 0, 0) == 0.0                  # no ramp (replays): final value
+    assert ramped(KNEE_HARD_STOP_RAD, 0.0, 1000, 0) == KNEE_HARD_STOP_RAD  # start: no change
+    assert abs(ramped(KNEE_HARD_STOP_RAD, 0.0, 1000, 24 * 500) - KNEE_HARD_STOP_RAD / 2) < 1e-9
+    assert ramped(KNEE_HARD_STOP_RAD, 0.0, 1000, 24 * 5000) == 0.0       # held after the ramp
+    assert ramped(0.0, 0.5, 2000, 24 * 1000) == 0.25                     # arm hold fraction
+
+
+def test_partial_arm_hold_moves_arms_part_of_the_way():
+    from simulation.isaac_lab.g1_stairs.balance_residual import ARM_JOINTS, hold_arm_actions
+    mask = torch.tensor([n in ARM_JOINTS for n in BODY_JOINTS])
+    executed = torch.ones(1, 29); held = torch.zeros(1, 29)
+    out = hold_arm_actions(executed, held, torch.tensor([1.0]) * 0.5, mask)
+    assert torch.allclose(out[0, mask], torch.full((int(mask.sum()),), 0.5))  # half way to the held pose
+    assert torch.equal(out[0, ~mask], executed[0, ~mask])                     # legs and waist untouched
+
+
+def test_arm_hold_options_are_checked():
+    import pytest
+    from simulation.isaac_lab.g1_stairs.balance_residual import FrozenBalanceResidualWrapper
+    with pytest.raises(ValueError, match="arm_hold_fraction must be"):
+        FrozenBalanceResidualWrapper(object(), scale_by_joint={}, residual_gate="after_stop", arm_hold_fraction=1.5)
+    with pytest.raises(ValueError, match="not both"):
+        FrozenBalanceResidualWrapper(object(), scale_by_joint={}, residual_gate="after_stop", arm_hold_fraction=0.5, arm_hold_during_climb=True)
+    with pytest.raises(ValueError, match="arm_hold_ramp_iterations"):
+        FrozenBalanceResidualWrapper(object(), scale_by_joint={}, residual_gate="after_stop", arm_hold_ramp_iterations=100)
 
 
 def test_knee_floor_ramp_needs_a_floor():
