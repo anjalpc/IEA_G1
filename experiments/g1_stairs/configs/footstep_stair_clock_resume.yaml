@@ -5,7 +5,7 @@ schema_version: 1
 # training, fill policy_initialization.source.sha256 from the checkpoint.
 experiment:
   id: footstep_stair_clock_resume
-  purpose: Run F (2500 it), resume run E model_147100. Same as run E (arm hold 0.5 and knee floor 0.0 held, no ramps) but pushes and observation noise raised from 0.5 to 0.75 over 2000 iterations. 147100 climbs 17 and 18 of 20 under noise and pushes at 0.5 but only 7 and 7 of 20 at 1.0 (20 cm noise 0 of 10). Question is whether a gentle step to 0.75 adds robustness without losing the nominal climb. Compare the new 149600 with 147100.
+  purpose: Run G (2500 it), resume run E model_147100. Same as run E (randomisation 0.5, arm hold 0.5 and knee floor 0.0 held) plus friction 0.5-1.0, one value per robot on all its shapes (patch 106), eased in from 1.0 over 1500 iterations. 147100 never trained with friction and falls 4 of 10 at 20 cm on slippery floors (strict 6 of 10, p97 9 of 10). Question is whether friction training closes that gap without losing the nominal climb. Compare the new 149600 with 147100.
   type: footstep_curriculum_bootstrap
   meaningful_stair_training: false
 inheritance:
@@ -158,8 +158,9 @@ execution:
 domain_randomization:
   # Patch 85: ramped from 0 (pushes, observation and height scan noise, stair
   # offset) over ramp_iterations; friction and mass drawn once at start-up.
-  friction: false  # p97 split: still off
+  friction: true  # run G: one value per robot (patch 106), eased in from 1.0
   friction_range: [0.5, 1.0]
+  friction_ramp_iterations: 1500
   mass: false  # p97 split: still off
   mass_range_kg: [-1.0, 2.0]
   push: true  # p97 split: back on
@@ -167,7 +168,7 @@ domain_randomization:
   # p94 diagnostic: height scan noise off (was 0.03).
   # p94 diagnostic: stair belief offset off (was [-0.015, 0.015]).
   ramp_iterations: 2000
-  ramp_max: 0.75
+  ramp_max: 0.5
   ramp_start: 0.5  # run C: randomisation already at 0.5 in 140600, hold it
 # Residual on the frozen official Unitree policy (balance_residual_control);
 # the actor sees all 688 inputs. Policy, critic, optimizer and learning rate
