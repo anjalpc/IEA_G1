@@ -22,6 +22,22 @@ from simulation.isaac_lab.g1_stairs.step_up_state import (
 MINIMUM_CALIBRATION_SAMPLES = 5
 
 
+MAX_REPLAY_STEP_COUNT = 12
+
+
+def extend_course_for_steps(terrain_generator, stair_cfg, step_count, tread_depth_m) -> float:
+    """Patch 105: a replay staircase longer than the course tile gets a longer
+    tile (same approach and platform). Returns the extra episode time [s],
+    about 1 s per step beyond the trained 3."""
+    needed = stair_cfg.approach_length + step_count * tread_depth_m + stair_cfg.platform_length
+    if step_count <= 3 or needed <= stair_cfg.size[0]:
+        return 0.0
+    terrain_generator.size = (needed, terrain_generator.size[1])
+    for sub in terrain_generator.sub_terrains.values():
+        sub.size = terrain_generator.size
+    return 1.0 * (step_count - 3)
+
+
 def calibration_ready(
     loaded_force_samples: list[float],
     base_height_samples: list[float],
@@ -246,7 +262,9 @@ def apply_resolved_replay_config(env_cfg, path: Path) -> AppliedReplayConfig:
 
     if not 0.0 <= riser_height_m <= 0.20:
         raise ValueError("invalid resolved riser height")
-    if not 1 <= step_count <= 3:
+    # Patch 105: replays may use longer staircases than training (1-3 steps)
+    # to test the general climb; up to 12 steps.
+    if not 1 <= step_count <= MAX_REPLAY_STEP_COUNT:
         raise ValueError("invalid resolved step count")
 
     # The leaf experiment override is stored here.
@@ -276,6 +294,8 @@ def apply_resolved_replay_config(env_cfg, path: Path) -> AppliedReplayConfig:
     )
     stair_cfg.tread_depth = tread_depth_m
     stair_cfg.step_count = step_count
+    env_cfg.episode_length_s = float(env_cfg.episode_length_s) + extend_course_for_steps(
+        terrain_generator, stair_cfg, step_count, tread_depth_m)
     # Patch 93: a replay with deeper treads (simctl traces --tread-depth) keeps
     # the course tile, so the platform gets shorter (2.85 m at 0.30 m); it must
     # still hold the platform continuation the outcome check needs.

@@ -140,3 +140,25 @@ reward_experiment:
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ExtendCourseForStepsTests(unittest.TestCase):
+    # Patch 105: longer replay staircases.
+    def test_ten_steps_get_a_longer_tile_and_more_time(self):
+        from types import SimpleNamespace
+        from simulation.isaac_lab.g1_stairs.evaluation.step_up_checkpoint_validation import extend_course_for_steps
+        stair = SimpleNamespace(size=(5.75, 1.2), approach_length=2.0, platform_length=3.0)
+        gen = SimpleNamespace(size=(5.75, 1.2), sub_terrains={"three_step_ascent": stair})
+        extra = extend_course_for_steps(gen, stair, 10, 0.25)
+        self.assertAlmostEqual(gen.size[0], 7.5)
+        self.assertEqual(stair.size, gen.size)
+        self.assertEqual(extra, 7.0)
+
+    def test_trained_three_steps_unchanged(self):
+        from types import SimpleNamespace
+        from simulation.isaac_lab.g1_stairs.evaluation.step_up_checkpoint_validation import extend_course_for_steps
+        stair = SimpleNamespace(size=(5.75, 1.2), approach_length=2.0, platform_length=3.0)
+        gen = SimpleNamespace(size=(5.75, 1.2), sub_terrains={"three_step_ascent": stair})
+        self.assertEqual(extend_course_for_steps(gen, stair, 3, 0.25), 0.0)
+        self.assertEqual(gen.size, (5.75, 1.2))
+
