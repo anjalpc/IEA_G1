@@ -5,7 +5,7 @@ schema_version: 1
 # training, fill policy_initialization.source.sha256 from the checkpoint.
 experiment:
   id: footstep_stair_clock_resume
-  purpose: Run E (2500 it), resume run D model_144600. Same as run D (knee floor 0.0 held, no ramp) plus patch 104, arms held a fraction of the way to their pose at the climb gate opening, rising from 0 to 0.5 over 2000 iterations. 144600 swings the shoulders 33 deg at 15 cm and 40 deg at 20 cm (walking 9); a zero-shot hold of 0.25 already fails every climb above 4 cm. Question is whether training learns to climb with about half the arm swing. Compare the new 147100 with 144600.
+  purpose: Run F (2500 it), resume run E model_147100. Same as run E (arm hold 0.5 and knee floor 0.0 held, no ramps) but pushes and observation noise raised from 0.5 to 0.75 over 2000 iterations. 147100 climbs 17 and 18 of 20 under noise and pushes at 0.5 but only 7 and 7 of 20 at 1.0 (20 cm noise 0 of 10). Question is whether a gentle step to 0.75 adds robustness without losing the nominal climb. Compare the new 149600 with 147100.
   type: footstep_curriculum_bootstrap
   meaningful_stair_training: false
 inheritance:
@@ -167,7 +167,7 @@ domain_randomization:
   # p94 diagnostic: height scan noise off (was 0.03).
   # p94 diagnostic: stair belief offset off (was [-0.015, 0.015]).
   ramp_iterations: 2000
-  ramp_max: 0.5
+  ramp_max: 0.75
   ramp_start: 0.5  # run C: randomisation already at 0.5 in 140600, hold it
 # Residual on the frozen official Unitree policy (balance_residual_control);
 # the actor sees all 688 inputs. Policy, critic, optimizer and learning rate
@@ -176,8 +176,8 @@ domain_randomization:
 policy_initialization:
   type: rsl_rl_training_resume
   source:
-    path: /workspace/IEA_G1/experiments/g1_stairs/logs/rsl_rl/unitree_iea_g1_29dof_stairs_v0/footstep_stair_clock_resume_20261212_162819/model_144600.pt
-    sha256: 5a884752b34d66ec0085db6d3feb8bb5d9cd96472be6aab9c1d61e74e8a51fe1
+    path: /workspace/IEA_G1/experiments/g1_stairs/logs/rsl_rl/unitree_iea_g1_29dof_stairs_v0/footstep_stair_clock_resume_20261213_075503/model_147100.pt
+    sha256: 1eb86c959316e564e29d71a5787c6486fb2bd1aa5559766016d12924d3a1415b
   critic_initialization: restored
   optimizer_initialization: restored
   locomotion_observations: 480
@@ -191,10 +191,9 @@ balance_residual_control:
   # Patch 102/103: knee targets never below this angle (hard stop -0.087). Learned in run D
   # (ramped over 1500 it); held from the start here, as in replays and deployment.
   knee_target_floor_rad: 0.0
-  # Patch 104: arms held this fraction of the way to their pose at the climb gate opening,
-  # ramped in from 0 over 2000 iterations; replays and deployment use the final value.
+  # Patch 104: arms held this fraction of the way to their pose at the climb gate opening.
+  # Learned in run E (ramped over 2000 it); held from the start here, as in replays and deployment.
   arm_hold_fraction: 0.5
-  arm_hold_ramp_iterations: 2000
   enabled: true
   teacher_onnx: /workspace/unitree_rl_lab/deploy/robots/g1_29dof/config/policy/velocity/v0/exported/policy.onnx
   teacher_observation_dim: 480
