@@ -21,6 +21,13 @@ training iterations of this launch (env.common_step_counter). Friction and
 mass are drawn once at start-up and are not ramped. Full-strength
 randomisation from iteration 0 (patch 84) made the policy stand about 6 cm
 further back from riser 1 and lose 18-20 cm (g1-p84 findings).
+
+Patch 106: friction is one value per robot, the same on every collision shape
+(was Unitree's bucket term, a separate draw per shape, so one foot could grip
+at 1.0 at the heel and 0.5 at the toe). The value is drawn once per robot from
+friction_range and, with friction_ramp_iterations > 0, eased in from 1.0 (the
+stairs' own friction, combined by multiply) to the drawn value over that many
+training iterations. Replays use the drawn value directly.
 """
 
 from __future__ import annotations
@@ -29,11 +36,12 @@ import torch
 
 KEYS = {"friction", "mass", "push", "obs_noise", "stair_offset_m", "height_scan_noise_m",
         "friction_range", "mass_range_kg", "ramp_iterations", "ramp_start", "fixed_scale",
-        "ramp_max"}
+        "ramp_max", "friction_ramp_iterations"}
 STEPS_PER_ITERATION = 24      # agent_cfg.StairPPORunnerCfg.num_steps_per_env
 PUSH_TERM = "push_robot"
 MAX_OFFSET_M = 0.05
 MAX_SCAN_NOISE_M = 0.10
+FRICTION_STEP = 0.05          # ramped friction is re-written in 5 % steps (CPU material write)
 
 
 # Older experiment configs carry an all-false block with these names (inherited
@@ -72,6 +80,10 @@ def validate_domain_cfg(cfg):
     out["height_scan_noise_m"] = scan
     out["friction_range"] = _pair(cfg, "friction_range", (0.3, 1.0), 0.05, 2.0)
     out["mass_range_kg"] = _pair(cfg, "mass_range_kg", (-1.0, 3.0), -5.0, 5.0)
+    fric_ramp = int(cfg.get("friction_ramp_iterations", 0))
+    if fric_ramp < 0 or (fric_ramp and not out["friction"]):
+        raise ValueError("friction_ramp_iterations must be >= 0 and needs friction")
+    out["friction_ramp_iterations"] = fric_ramp
     ramp = int(cfg.get("ramp_iterations", 0))
     start = float(cfg.get("ramp_start", 0.0))
     if ramp < 0 or not 0.0 <= start <= 1.0:
@@ -121,11 +133,7 @@ def apply_domain_randomization(env_cfg, dr) -> None:
     from .env_cfg import _UPSTREAM
 
     upstream = _UPSTREAM.EventCfg()
-    if dr["friction"]:
-        term = upstream.physics_material
-        term.params["static_friction_range"] = dr["friction_range"]
-        term.params["dynamic_friction_range"] = dr["friction_range"]
-        env_cfg.events.physics_material = term
+    # Friction (patch 106) is written by reset_stair_belief, not an upstream term.
     if dr["mass"]:
         term = upstream.add_base_mass
         term.params["mass_distribution_params"] = dr["mass_range_kg"]
@@ -157,6 +165,8 @@ def reset_stair_belief(env, env_ids) -> None:
     if scale != getattr(env, "_g1_dr_scale", None):
         _apply_scale(env, dr, scale)
         env._g1_dr_scale = scale
+    if dr["friction"]:
+        _apply_friction(env, dr)
     lo, hi = dr["stair_offset_m"]
     if lo == 0.0 and hi == 0.0:
         return
@@ -165,6 +175,37 @@ def reset_stair_belief(env, env_ids) -> None:
     ids = torch.arange(env.num_envs, device=env.device) if env_ids is None else env_ids
     draw = torch.empty(len(ids), device=env.device).uniform_(lo * scale, hi * scale)
     env._g1_stair_belief_offset[ids] = draw
+
+
+def friction_scale(dr, step: int) -> float:
+    """Friction ramp progress in [0, 1], rounded down to FRICTION_STEP (1 without a ramp)."""
+    ramp = dr.get("friction_ramp_iterations", 0)
+    if not ramp:
+        return 1.0
+    progress = min(step / (STEPS_PER_ITERATION * ramp), 1.0)
+    return round(int(progress / FRICTION_STEP + 1e-9) * FRICTION_STEP, 6)
+
+
+def friction_values(draw, scale):
+    """Per-robot friction: 1.0 at scale 0, the drawn value at scale 1."""
+    return 1.0 - scale * (1.0 - draw)
+
+
+def _apply_friction(env, dr) -> None:
+    """Write one friction value per robot to all its shapes when the ramp moves."""
+    scale = friction_scale(dr, int(env.common_step_counter))
+    if scale == getattr(env, "_g1_friction_scale", None):
+        return
+    if getattr(env, "_g1_friction_draw", None) is None:
+        lo, hi = dr["friction_range"]
+        env._g1_friction_draw = torch.empty(env.num_envs).uniform_(lo, hi)
+    mu = friction_values(env._g1_friction_draw, scale)
+    view = env.scene["robot"].root_physx_view
+    materials = view.get_material_properties()          # [N, shapes, 3] on the CPU
+    materials[:, :, 0] = mu[:, None]
+    materials[:, :, 1] = mu[:, None]
+    view.set_material_properties(materials, torch.arange(env.num_envs))
+    env._g1_friction_scale = scale
 
 
 def scale_noise(noise, base, scale) -> None:

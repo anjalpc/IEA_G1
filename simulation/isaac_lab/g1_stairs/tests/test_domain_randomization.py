@@ -14,7 +14,7 @@ def test_validate():
                    "stair_offset_m": (-0.03, 0.03), "height_scan_noise_m": 0.0,
                    "friction_range": (0.3, 1.0), "mass_range_kg": (-1.0, 3.0),
                    "ramp_iterations": 0, "ramp_start": 0.0, "fixed_scale": None,
-                   "ramp_max": 1.0}
+                   "ramp_max": 1.0, "friction_ramp_iterations": 0}
     legacy_off = {"enabled": False, "rigid_body_material": False, "added_mass": False,
                   "pushes": False, "observation_noise": False, "action_latency": False}
     assert validate_domain_cfg(legacy_off) is None          # every resolved config carries this
@@ -187,3 +187,67 @@ def test_ramp_max_holds_and_caps_replays():
     for bad in ({"ramp_max": 0.0}, {"ramp_max": 1.2}, {"ramp_start": 0.6, "ramp_max": 0.5}):
         with pytest.raises(ValueError):
             validate_domain_cfg({"push": True, **bad})
+
+
+class _FakeView:
+    def __init__(self, n, shapes):
+        self.materials = torch.ones(n, shapes, 3)
+        self.materials[:, :, 2] = 0.0
+        self.writes = 0
+
+    def get_material_properties(self):
+        return self.materials.clone()
+
+    def set_material_properties(self, materials, ids):
+        self.materials[ids] = materials[ids]
+        self.writes += 1
+
+
+def _friction_env(dr, step, n=200):
+    view = _FakeView(n, 5)
+    env = SimpleNamespace(num_envs=n, device="cpu", common_step_counter=step,
+                          cfg=SimpleNamespace(domain_randomization=dr),
+                          scene={"robot": SimpleNamespace(root_physx_view=view)})
+    return env, view
+
+
+def test_friction_one_value_per_robot_on_every_shape():
+    dr = validate_domain_cfg({"friction": True, "friction_range": [0.5, 1.0]})
+    env, view = _friction_env(dr, 0)
+    reset_stair_belief(env, None)
+    mu = view.materials[:, :, 0]
+    assert torch.equal(mu, mu[:, :1].expand_as(mu))                 # same on all shapes
+    assert torch.equal(view.materials[:, :, 1], mu)                  # dynamic = static
+    assert bool((view.materials[:, :, 2] == 0.0).all())              # restitution untouched
+    assert 0.5 <= float(mu.min()) and float(mu.max()) <= 1.0 and float(mu.min()) < 0.6
+    reset_stair_belief(env, torch.tensor([3]))                       # later resets keep the draw
+    assert view.writes == 1
+
+
+def test_friction_ramp_eases_from_one_to_the_draw():
+    from simulation.isaac_lab.g1_stairs.domain_randomization import friction_scale
+    dr = validate_domain_cfg({"friction": True, "friction_range": [0.5, 1.0],
+                              "friction_ramp_iterations": 100})
+    assert friction_scale(dr, 0) == 0.0 and friction_scale(dr, 24 * 100) == 1.0
+    assert friction_scale(dr, 24 * 27) == pytest.approx(0.25)        # 0.27 rounds down to 0.25
+    env, view = _friction_env(dr, 0)
+    reset_stair_belief(env, None)
+    assert torch.allclose(view.materials[:, :, :2], torch.ones(200, 5, 2))   # starts at 1.0
+    env.common_step_counter = 24 * 50
+    reset_stair_belief(env, None)
+    draw = env._g1_friction_draw
+    assert torch.allclose(view.materials[:, 0, 0], 1.0 - 0.5 * (1.0 - draw))
+    writes = view.writes
+    env.common_step_counter = 24 * 50 + 1                             # same 5 % step: no write
+    reset_stair_belief(env, None)
+    assert view.writes == writes
+    env.common_step_counter = 24 * 500
+    reset_stair_belief(env, None)
+    assert torch.allclose(view.materials[:, 0, 0], draw)             # full strength holds
+
+
+def test_friction_ramp_needs_friction():
+    for bad in ({"push": True, "friction_ramp_iterations": 10},
+                {"friction": True, "friction_ramp_iterations": -1}):
+        with pytest.raises(ValueError):
+            validate_domain_cfg(bad)

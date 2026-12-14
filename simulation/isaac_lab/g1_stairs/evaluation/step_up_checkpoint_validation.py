@@ -161,6 +161,7 @@ def apply_resolved_replay_config(env_cfg, path: Path) -> AppliedReplayConfig:
     dr = validate_domain_cfg(resolved.get("domain_randomization"))
     if dr is not None:
         dr["ramp_iterations"] = 0   # patch 85: replays use full strength, not the training ramp
+        dr["friction_ramp_iterations"] = 0   # patch 106: same for friction
     apply_domain_randomization(env_cfg, dr)
 
     observations = resolved.get(
