@@ -1558,8 +1558,10 @@ cmd_video() {
 
     # 12 s of video for the trained 3 steps, about 1 s more per extra step.
     VIDEO_LENGTH=600
+    FOLLOW=""
     if [ -n "$STEPS" ] && [ "$STEPS" -gt 3 ]; then
         VIDEO_LENGTH=$((600 + 50 * (STEPS - 3)))
+        FOLLOW="--follow"   # the fixed side view covers only the trained 3 steps
     fi
 
     HEIGHT_SUFFIX=""
@@ -1720,7 +1722,7 @@ cd /workspace/IEA_G1
   ${MARKERS_OPTION} \
   --view side \
   --output_dir '${OUTPUT_DIR}' \
-  --video_length ${VIDEO_LENGTH} \
+  --video_length ${VIDEO_LENGTH} ${FOLLOW} \
   --seed ${SEED} \
   --num_envs 1 \
   --checkpoint '${CONTAINER_MODEL}' \

@@ -223,6 +223,10 @@ parser.add_argument(
     choices=sorted(VIEWS),
 )
 
+# Patch 105: keep the chosen view's offset to the robot (smoothed), for
+# staircases longer than the fixed view covers.
+parser.add_argument("--follow", action="store_true")
+
 parser.add_argument(
     "--output_dir",
     required=True,
@@ -788,6 +792,7 @@ def main() -> None:
     print(f"resolved_eye={resolved_eye}")
     print(f"resolved_lookat={resolved_lookat}")
 
+    follow_xz = [float(robot_root[0]), float(robot_root[2])]
     showcase = None
     if args.showcase:
         from simulation.isaac_lab.g1_stairs.showcase_camera import (
@@ -955,6 +960,16 @@ def main() -> None:
         steps += 1
         if showcase is not None:
             move_showcase_camera()
+        elif args.follow and not args.trace_only:
+            # The fixed view moved with the robot's x and z (smoothed so steps
+            # and resets do not jerk the picture); framing as at the start.
+            root = robot.data.root_pos_w[0]
+            follow_xz[0] += 0.05 * (float(root[0]) - follow_xz[0])
+            follow_xz[1] += 0.05 * (float(root[2]) - follow_xz[1])
+            shift = (follow_xz[0] - robot_root[0], 0.0, follow_xz[1] - robot_root[2])
+            env.unwrapped.sim.set_camera_view(
+                eye=tuple(resolved_eye[i] + shift[i] for i in range(3)),
+                target=tuple(resolved_lookat[i] + shift[i] for i in range(3)))
 
         if steps >= args.video_length:
             break
