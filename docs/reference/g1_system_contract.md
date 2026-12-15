@@ -1424,3 +1424,121 @@ and command supervision. A bounded MPPI trial on 25 November 2026 completed
 with verified stop and ownership release. The default selection is an
 operating decision based on that evidence and the isolated controller checks.
 Comparative gait smoothness has not been established by matched walks.
+
+### Physical MPPI walking footprint and odometry timing candidate
+
+The physical MPPI profile uses the same 45 × 64 cm polygon in the global
+and local costmaps, with 1 cm configured padding and MPPI polygon collision
+checking. The polygon was derived from recorded walking poses and body meshes.
+The measured Spin drift is a separate turn-planning constraint.
+
+The worker uses a 350 ms odometry header-age ceiling and independently
+requires ongoing odometry receipt. A transient hold inhibits new motion
+commands. A hold persisting 40 ms sends one zero, and the existing
+odometry and LiDAR recovery deadlines still govern cancellation.
+Physical validation is pending.
+
+### Local Patchwork++ split-scan candidate
+
+The laptop starts this profile with the installed
+`g1_navigation_bringup/physical_navigation.launch.py`. Both
+navigation YAML profiles and the LiDAR scripts are installed from the
+bringup package. The development image pins `pypatchworkpp==1.4.1`.
+
+The session-local candidate supports stationary, short, and normal modes.
+Both scan projectors take the cloud from a shared timestamp publisher that
+uses the configured GLIM first-point measurement time. GLIM and raw recording
+still receive the original cloud. The local obstacle layer uses Patchwork++
+marking, original `/scan` clearing, a 0.10 m minimum clearing distance, and a
+−0.05 m layer height minimum. The supervisor requires both scans at admission.
+The worker checks header and receipt freshness for each scan. A fresh, valid
+marking scan may contain only positive infinities after ground filtering.
+
+The session-local candidate also accepts `global_patchwork_marking:=true`
+with LiDAR-only obstacles in stationary and normal modes. This option
+subscribes the global obstacle layer to the same Patchwork++ marking scan
+and uses raw `/scan` for clearing only. The normal worker continues to
+monitor both scan streams. Global marking has passed replay and stationary
+checks. Walking validation is pending.
+
+The normal LiDAR-only candidate can enable obstacle recovery with
+`obstacle_wait_seconds`. This passes the opt-in flag and stopped-wait
+budget to the installed goal supervisor. The quickstart uses a provisional
+5-second wait and the existing single moving retry. The worker screens
+forward motion with the Patchwork++ marking scan, then the supervisor
+requires confirmed stop and release, fresh inputs, and a reviewed replan
+before resuming the same goal. The bounded policy passed the Smac offline
+loopback with simulated locomotion. Physical validation and final timing
+selection are pending.
+
+If either scan goes stale, the worker inhibits forwarding and sends one zero
+after a continuous 40 ms hold while forwarding is open. If the hold reaches
+120 ms, the worker closes forwarding, cancels the internal attempt, and
+verifies stop and ownership release. In split-scan normal mode, an eligible
+LiDAR timeout can trigger one recovery attempt for the same external RViz
+goal after the worker confirms stop, release, and an idle FollowPath action.
+
+The supervisor waits up to 3 seconds after the stopped worker exits for
+both scan streams to advance and the input checks to stay good for 200 ms.
+It then requests a fresh plan from the current stopped pose. Before launching
+a new worker, it requires a local grid newer by receipt and header timestamp
+than the captured recovered scans. It checks the stopped footprint and the
+first 0.50 m of the new route with TF at the grid timestamp. Operator
+cancellation, an unconfirmed stop, unavailable inputs, and a blocked departure
+end recovery. The 0.50 m check applies to departure clearance. Normal-mode
+goal distance and short-mode limits follow their existing profiles.
+
+The recovery sequence passed loopback integration with the real NavFn planner,
+synthetic maps and sensors, and a fake worker. Physical recovery remains
+unqualified. See the [scan recovery checklist](../../tasks/lidar-scan-recovery.md).
+
+### Normal-mode alignment and route retry candidate
+
+Normal physical navigation tries a collision-checked initial Spin when
+the reviewed route starts more than 25 degrees away from the current heading.
+The threshold is a candidate for physical validation. The planner-abort retry
+requires a clean Nav2 abort, an observed planner abort for the attempt,
+no observed controller goal for that attempt, and no nonzero motion forwarded.
+Controller and Spin failures return control after a confirmed stop.
+
+### LiDAR-only large-turn repositioning candidate
+
+With normal physical navigation and reverse repositioning enabled, initial
+turns greater than 25 degrees check the measured turn-envelope estimate against
+the live local costmap before requesting Spin. If only the backed-up pose
+checks clear, the worker requests one collision-checked 15 cm BackUp,
+confirms a stop, then checks again at the measured pose. The right-turn
+envelope is mirrored from one left-turn recording. Nav2 still collision-checks
+both maneuvers. The worker report includes each maneuver's boundary odometry
+and the clearance decisions. For turns under 90 degrees, a blocked sweep
+estimate with no useful backup leaves the decision to Nav2 Spin. Each
+forwarded command records the latest canonical odometry timestamp and pose.
+The extended backup-first behavior still requires physical validation.
+
+Turn clearance waits up to 350 ms for TF at the exact costmap timestamp.
+If TF stays unavailable, the worker reports the failure before requesting Spin.
+
+During a supervised Spin, the worker may retain the latest command through a
+brief sensor hold. It forwards that command once if the same Spin is still
+active, inputs pass the existing checks, and less than 35 ms has elapsed
+since receipt. A newer command supersedes the pending one. Maneuver exit
+clears it. The existing collision checks, stop behavior, and watchdogs
+remain in force. The report counts recovered Spin commands.
+
+### MPPI forward gait preference trial
+
+The opt-in mppi_gait_bias profile adds a 0.20 m/s forward preference during
+MPPI trajectory scoring, with critic weight 15 and zero lateral or yaw
+penalty. The controller still permits zero and slower commands. The fixed
+recorded approach replay increased median forward output from 0.191 to
+0.235 m/s and the synthetic wall case emitted zero forward commands.
+Physical startup and arrival remain to be verified.
+
+### Initial Spin bypass candidate
+
+In normal LiDAR-only navigation with reverse repositioning enabled, the
+worker may bypass an otherwise requested initial Spin when the 35 cm route
+heading is within 25 degrees and the padded walking footprint checks clear
+along a 35 cm straight departure in the live local costmap. This is a branch
+selection check. MPPI still computes and checks the actual trajectory.
+The report records the departure check and whether Spin was skipped.

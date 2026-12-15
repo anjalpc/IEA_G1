@@ -61,6 +61,8 @@ RUN python3 -m pip install --no-cache-dir \
     onnxruntime==1.20.1 \
     PyYAML==6.0.2
 
+RUN python3 -m pip install --no-cache-dir --only-binary=:all: --no-deps pypatchworkpp==1.4.1
+
 ARG UNITREE_RL_LAB_REVISION=4960b84732b0c2ec593dccbfe963fda1bcd7b1e3
 RUN git clone --filter=blob:none --no-checkout \
       https://github.com/unitreerobotics/unitree_rl_lab.git /opt/unitree_rl_lab && \
