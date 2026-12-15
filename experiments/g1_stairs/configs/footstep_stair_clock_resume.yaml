@@ -5,7 +5,7 @@ schema_version: 1
 # training, fill policy_initialization.source.sha256 from the checkpoint.
 experiment:
   id: footstep_stair_clock_resume
-  purpose: Run G (2500 it), resume run E model_147100. Same as run E (randomisation 0.5, arm hold 0.5 and knee floor 0.0 held) plus friction 0.5-1.0, one value per robot on all its shapes (patch 106), eased in from 1.0 over 1500 iterations. 147100 never trained with friction and falls 4 of 10 at 20 cm on slippery floors (strict 6 of 10, p97 9 of 10). Question is whether friction training closes that gap without losing the nominal climb. Compare the new 149600 with 147100.
+  purpose: Run H (2500 it), resume run E model_147100. Same as run G (friction per robot eased in over 1500 iterations, randomisation 0.5, arm hold 0.5, knee floor 0.0) with the friction range narrowed from 0.5-1.0 to 0.6-1.0. Run G fixed slippery stairs but stepped 0.4-0.7 cm shorter and lost noise robustness; 147100 already falls at 20 cm with friction 0.6-0.85. Question is whether the narrower range keeps the friction gain with less caution.
   type: footstep_curriculum_bootstrap
   meaningful_stair_training: false
 inheritance:
@@ -159,7 +159,7 @@ domain_randomization:
   # Patch 85: ramped from 0 (pushes, observation and height scan noise, stair
   # offset) over ramp_iterations; friction and mass drawn once at start-up.
   friction: true  # run G: one value per robot (patch 106), eased in from 1.0
-  friction_range: [0.5, 1.0]
+  friction_range: [0.6, 1.0]  # run H: narrower than run G (0.5) to reduce the cautious short steps
   friction_ramp_iterations: 1500
   mass: false  # p97 split: still off
   mass_range_kg: [-1.0, 2.0]
