@@ -5,7 +5,7 @@ schema_version: 1
 # training, fill policy_initialization.source.sha256 from the checkpoint.
 experiment:
   id: footstep_stair_clock_resume
-  purpose: Run H (2500 it), resume run E model_147100. Same as run G (friction per robot eased in over 1500 iterations, randomisation 0.5, arm hold 0.5, knee floor 0.0) with the friction range narrowed from 0.5-1.0 to 0.6-1.0. Run G fixed slippery stairs but stepped 0.4-0.7 cm shorter and lost noise robustness; 147100 already falls at 20 cm with friction 0.6-0.85. Question is whether the narrower range keeps the friction gain with less caution.
+  purpose: Run I (2500 it), resume run E model_147100. Run H repeated with training seed 43 instead of 42 (friction 0.6-1.0 per robot eased in over 1500 iterations, randomisation 0.5, arm hold 0.5, knee floor 0.0). Every earlier run used seed 42, so run-to-run variance is unmeasured. Question is whether the run H result repeats.
   type: footstep_curriculum_bootstrap
   meaningful_stair_training: false
 inheritance:
@@ -154,7 +154,7 @@ execution:
   # Resumed run: 11500 more iterations after the checkpoint's own (patch 63,
   # Sunday to Monday 08:00, about 21.6 h on g6; checkpoints every 50).
   maximum_iterations: 2500
-  training_seed: 42
+  training_seed: 43  # run I: second-seed check of the run H recipe
 domain_randomization:
   # Patch 85: ramped from 0 (pushes, observation and height scan noise, stair
   # offset) over ramp_iterations; friction and mass drawn once at start-up.
