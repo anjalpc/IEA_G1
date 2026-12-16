@@ -36,7 +36,7 @@ Usage:
   simctl use <run_id>
   simctl tensorboard {start|status|stop}
   simctl video <checkpoint> [--height <m>] [--seed <n>] [--trace-only] [--markers]
-  simctl traces [<checkpoint>...] [--parallel <n>] [--name <tag>] [--symmetry check|average] [--heights <m,m,...>]   (trace batch + pass/fail report + tarball)
+  simctl traces [<checkpoint>...] [--parallel <n>] [--robots <n>] [--name <tag>] [--symmetry check|average] [--heights <m,m,...>]   (trace batch + pass/fail report + tarball)
   simctl showcase <checkpoint> [--robots <n>] [--rows <n>] [--seconds <s>] [--height <m>] [--seed <n>] [--no-markers]
   simctl baseline [config.yaml]
   simctl evaluate <checkpoint>
@@ -968,11 +968,13 @@ cd /workspace/IEA_G1
 # as seed k). Single-robot replays were GPU-bound on the A10G (3 in parallel
 # 107 s vs 55 s alone), so batching robots is the speed-up, not processes.
 cmd_traces() {
-    local USAGE="Usage: simctl traces [<checkpoint>...] [--parallel <n>] [--name <tag>] [--symmetry check|average] [--heights <m,m,...>] [--executed-clip <x>] [--residual-gate <fade_s>] [--speed <m/s>] [--raw-teacher] [--ramp <s>] [--raw-start <s>] [--clock-level <s>] [--clock-stairs <s>] [--tread-shift <m[,m[,m]]>] [--waist-pitch-off] [--walk-in <m>] [--resync-clock] [--stop <s>] [--walk-stop <m>] [--rear-foot] [--approach-gap <m>] [--dr friction,mass,push,noise,scan|none] [--dr-like <run>] [--dr-scale <0-1>] [--friction-range <lo,hi>] [--stair-offset <m>] [--tread-depth <m>] [--arm-hold] [--arm-hold-fraction <f>] [--knee-floor <rad>] [--level-off] [--wait]"
-    local CKPTS=() PARALLEL=3 NAME=traces SYM=check ONLY="" EXEC_CLIP="" GATE="" SPEED="" RAW="" RAMP="" RAW_START="" CLOCK_LEVEL="" CLOCK_STAIRS="" TSHIFT="" WAIST_OFF="" WALK_IN="" RESYNC="" STOP="" WALK_STOP="" REAR="" GAP="" DR="" DR_LIKE="" DR_SCALE="" FRANGE="" SOFF="" TREAD_DEPTH="" ARM_HOLD="" ARM_FRAC="" KNEE_FLOOR="" LEVEL_OFF="" WAIT=0
+    local USAGE="Usage: simctl traces [<checkpoint>...] [--parallel <n>] [--robots <n>] [--name <tag>] [--symmetry check|average] [--heights <m,m,...>] [--executed-clip <x>] [--residual-gate <fade_s>] [--speed <m/s>] [--raw-teacher] [--ramp <s>] [--raw-start <s>] [--clock-level <s>] [--clock-stairs <s>] [--tread-shift <m[,m[,m]]>] [--waist-pitch-off] [--walk-in <m>] [--resync-clock] [--stop <s>] [--walk-stop <m>] [--rear-foot] [--approach-gap <m>] [--dr friction,mass,push,noise,scan|none] [--dr-like <run>] [--dr-scale <0-1>] [--friction-range <lo,hi>] [--stair-offset <m>] [--tread-depth <m>] [--arm-hold] [--arm-hold-fraction <f>] [--knee-floor <rad>] [--level-off] [--wait]"
+    local CKPTS=() PARALLEL=3 LAST_ROBOTS=10 NAME=traces SYM=check ONLY="" EXEC_CLIP="" GATE="" SPEED="" RAW="" RAMP="" RAW_START="" CLOCK_LEVEL="" CLOCK_STAIRS="" TSHIFT="" WAIST_OFF="" WALK_IN="" RESYNC="" STOP="" WALK_STOP="" REAR="" GAP="" DR="" DR_LIKE="" DR_SCALE="" FRANGE="" SOFF="" TREAD_DEPTH="" ARM_HOLD="" ARM_FRAC="" KNEE_FLOOR="" LEVEL_OFF="" WAIT=0
     while [ $# -gt 0 ]; do
         case "$1" in
             --parallel) PARALLEL="${2:?$USAGE}"; shift 2 ;;
+            # Patch 108: robots per height for the last checkpoint (default 10, at most 40).
+            --robots) LAST_ROBOTS="${2:?$USAGE}"; shift 2 ;;
             --name) NAME="${2:?$USAGE}"; shift 2 ;;
             --symmetry) SYM="${2:?$USAGE}"; shift 2 ;;
             # A subset of the run's training heights (all by default), e.g.
@@ -1047,6 +1049,7 @@ cmd_traces() {
         esac
     done
     [[ "$PARALLEL" =~ ^[1-9]$ ]] || { echo "--parallel must be 1-9" >&2; exit 1; }
+    [[ "$LAST_ROBOTS" =~ ^[0-9]+$ ]] && [ "$LAST_ROBOTS" -ge 1 ] && [ "$LAST_ROBOTS" -le 40 ] || { echo "--robots must be 1-40" >&2; exit 1; }
     # average: drive with (clip(pi(s)) + M clip(pi(M s)))/2, a diagnostic of a
     # mirror-symmetric residual (record_view.py --symmetry).
     [[ "$SYM" =~ ^(check|average)$ ]] || { echo "--symmetry must be check or average" >&2; exit 1; }
@@ -1374,7 +1377,7 @@ PY
             # more than 3); robots 1-3 keep the same start as before.
             local ROBOTS=3
             if awk -v h="$H" 'BEGIN{exit !(h > 0)}'; then ROBOTS=4; fi
-            [ "$M" = "$LAST" ] && ROBOTS=10
+            [ "$M" = "$LAST" ] && ROBOTS=$LAST_ROBOTS
             echo "$M $H $ROBOTS" >> "$JOBS"
         done
     done
