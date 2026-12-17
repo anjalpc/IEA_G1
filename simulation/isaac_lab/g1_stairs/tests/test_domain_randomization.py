@@ -16,7 +16,8 @@ def test_validate():
                    "ramp_iterations": 0, "ramp_start": 0.0, "fixed_scale": None,
                    "ramp_max": 1.0, "friction_ramp_iterations": 0,
                    "action_delay_steps": 0, "motor_strength_scale": 1.0, "pd_gain_scale": 1.0,
-                   "com_offset_x_m": 0.0, "armature_scale": 1.0, "obs_delay_steps": 0}
+                   "com_offset_x_m": 0.0, "armature_scale": 1.0, "obs_delay_steps": 0,
+                   "delay_random": False, "delay_ramp_iterations": 0}
     legacy_off = {"enabled": False, "rigid_body_material": False, "added_mass": False,
                   "pushes": False, "observation_noise": False, "action_latency": False}
     assert validate_domain_cfg(legacy_off) is None          # every resolved config carries this
@@ -299,7 +300,7 @@ def test_sensor_delay_lags_one_step_per_env_step_and_refills_fresh_robots():
     reading = {"v": None}
     def joint_pos_rel(env, asset_cfg=None):
         return reading["v"].clone()
-    env = SimpleNamespace(common_step_counter=0, episode_length_buf=torch.tensor([0, 0]))
+    env = SimpleNamespace(common_step_counter=0, num_envs=2, episode_length_buf=torch.tensor([0, 0]))
     term = SensorDelay(joint_pos_rel, 1)
     assert list(inspect.signature(term).parameters) == ["env", "asset_cfg"]
     seen = []
@@ -316,3 +317,38 @@ def test_sensor_delay_lags_one_step_per_env_step_and_refills_fresh_robots():
     reading["v"] = torch.full((2, 1), 4.0)
     out = term(env)
     assert out[0, 0].item() == 4.0 and out[1, 0].item() == 9.0
+
+
+def test_delay_training_keys_validate():
+    out = validate_domain_cfg({"action_delay_steps": 1, "obs_delay_steps": 1, "delay_random": True,
+                               "delay_ramp_iterations": 1500})
+    assert out["delay_random"] is True and out["delay_ramp_iterations"] == 1500
+    for bad in ({"delay_random": True}, {"action_delay_steps": 1, "delay_ramp_iterations": 100},
+                {"action_delay_steps": 1, "delay_random": True, "delay_ramp_iterations": -1}):
+        with pytest.raises(ValueError):
+            validate_domain_cfg(bad)
+
+
+def test_delay_draws_ramp_in_and_probes_delay_every_robot():
+    from simulation.isaac_lab.g1_stairs.domain_randomization import (
+        STEPS_PER_ITERATION, _draw_delays, delay_share)
+    dr = validate_domain_cfg({"action_delay_steps": 1, "obs_delay_steps": 1, "delay_random": True,
+                              "delay_ramp_iterations": 100})
+    assert delay_share(dr, 0) == 0.0 and delay_share(dr, 50 * STEPS_PER_ITERATION) == 0.5
+    assert delay_share(dr, 10**9) == 1.0
+    torch.manual_seed(0)
+    env = SimpleNamespace(num_envs=4000, common_step_counter=0)
+    _draw_delays(env, dr, None)
+    assert env._g1_action_delay.sum() == 0 and env._g1_obs_delay.sum() == 0     # ramp start: none
+    env.common_step_counter = 10**9
+    _draw_delays(env, dr, None)
+    a = env._g1_action_delay.float().mean().item()
+    o = env._g1_obs_delay.float().mean().item()
+    assert 0.45 < a < 0.55 and 0.45 < o < 0.55                                   # half delayed by 1
+    assert not torch.equal(env._g1_action_delay, env._g1_obs_delay)              # drawn independently
+    env._g1_action_delay.zero_()
+    _draw_delays(env, dr, torch.tensor([3]))
+    assert env._g1_action_delay[:3].sum() == 0                                   # only the reset robot
+    probe = SimpleNamespace(num_envs=3, common_step_counter=0)
+    _draw_delays(probe, validate_domain_cfg({"action_delay_steps": 2}), None)
+    assert probe._g1_action_delay.tolist() == [2, 2, 2] and probe._g1_obs_delay.tolist() == [0, 0, 0]

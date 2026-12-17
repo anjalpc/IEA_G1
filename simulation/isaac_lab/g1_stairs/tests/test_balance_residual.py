@@ -487,28 +487,45 @@ def test_knee_floor_ramp_needs_a_floor():
         FrozenBalanceResidualWrapper(object(), scale_by_joint={}, knee_floor_ramp_iterations=100)
 
 
-def test_delay_queue_returns_the_action_from_k_steps_ago():
-    from simulation.isaac_lab.g1_stairs.balance_residual import DelayQueue
-    q = DelayQueue(2)
-    no = torch.tensor([False, False])
-    a = [torch.full((2, 3), float(i)) for i in range(5)]
-    out = [q(x, no) for x in a]
-    assert torch.equal(out[0], a[0]) and torch.equal(out[1], a[0])   # filled with the first action
-    assert torch.equal(out[2], a[0]) and torch.equal(out[3], a[1]) and torch.equal(out[4], a[2])
-    fresh = q(torch.full((2, 3), 9.0), torch.tensor([True, False]))  # robot 0 restarts
-    assert fresh[0, 0] == 9.0 and fresh[1, 0] == 3.0
-    assert torch.equal(DelayQueue(0)(a[4], no), a[4])
+def test_lag_buffer_returns_the_value_from_each_robots_own_delay():
+    from simulation.isaac_lab.g1_stairs.domain_randomization import LagBuffer
+    buf = LagBuffer(2)
+    no = torch.tensor([False, False, False])
+    delay = torch.tensor([0, 1, 2])
+    out = []
+    for i in range(4):
+        buf.push(torch.full((3, 2), float(i)), no)
+        out.append(buf.read(delay)[:, 0].tolist())
+    assert out[0] == [0.0, 0.0, 0.0]                  # filled with the first value
+    assert out[3] == [3.0, 2.0, 1.0]                  # robot k sees the value from k steps ago
+    buf.push(torch.full((3, 2), 9.0), torch.tensor([False, False, True]))   # robot 2 restarts
+    assert buf.read(delay)[:, 0].tolist() == [9.0, 3.0, 9.0]
 
 
 def test_delay_is_installed_in_the_joint_term_not_the_observed_action():
     from types import SimpleNamespace
-    from simulation.isaac_lab.g1_stairs.balance_residual import DelayQueue, FrozenBalanceResidualWrapper
+    from simulation.isaac_lab.g1_stairs.balance_residual import FrozenBalanceResidualWrapper
     applied = []
     term = SimpleNamespace(process_actions=lambda a: applied.append(a.clone()))
-    env = SimpleNamespace(episode_length_buf=torch.tensor([5]),
+    env = SimpleNamespace(episode_length_buf=torch.tensor([5]), num_envs=1,
                           action_manager=SimpleNamespace(get_term=lambda name: term))
-    wrapper = SimpleNamespace(unwrapped=env, _delay_queue=DelayQueue(1), _delay_installed=False)
+    wrapper = SimpleNamespace(unwrapped=env, _action_delay_max=1, _delay_installed=False)
     FrozenBalanceResidualWrapper._install_delay(wrapper)
     for v in (1.0, 2.0, 3.0):
         term.process_actions(torch.full((1, 2), v))   # what the action manager calls with the command
     assert [float(a[0, 0]) for a in applied] == [1.0, 1.0, 2.0] and wrapper._delay_installed
+
+
+def test_installed_delay_follows_each_robots_drawn_delay():
+    from types import SimpleNamespace
+    from simulation.isaac_lab.g1_stairs.balance_residual import FrozenBalanceResidualWrapper
+    applied = []
+    term = SimpleNamespace(process_actions=lambda a: applied.append(a.clone()))
+    env = SimpleNamespace(episode_length_buf=torch.tensor([5, 5]), num_envs=2,
+                          _g1_action_delay=torch.tensor([0, 1]),
+                          action_manager=SimpleNamespace(get_term=lambda name: term))
+    wrapper = SimpleNamespace(unwrapped=env, _action_delay_max=1, _delay_installed=False)
+    FrozenBalanceResidualWrapper._install_delay(wrapper)
+    for v in (1.0, 2.0):
+        term.process_actions(torch.full((2, 1), v))
+    assert applied[-1][:, 0].tolist() == [2.0, 1.0]   # robot 0 undelayed, robot 1 one step late

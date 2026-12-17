@@ -407,26 +407,6 @@ def ramped(start, final, ramp_iterations, step):
     return start + (final - start) * progress
 
 
-class DelayQueue:
-    """Return the action from ``steps`` calls ago (patch 109). A robot whose
-    episode restarts (``fresh``) has its queue refilled with its current action."""
-
-    def __init__(self, steps: int):
-        self.steps = steps
-        self.queue = None
-
-    def __call__(self, actions, fresh):
-        if not self.steps:
-            return actions
-        actions = actions.detach().clone()
-        if self.queue is None:
-            self.queue = [actions.clone() for _ in range(self.steps)]
-        for old in self.queue:
-            old[fresh] = actions[fresh]
-        self.queue.append(actions)
-        return self.queue.pop(0)
-
-
 def floor_knee_actions(executed, floor_raw, knee_ids):
     """Patch 102: knee commands kept at or above ``floor_raw`` (raw action
     units), other joints unchanged. A knee target beyond the hard stop
@@ -520,9 +500,10 @@ class FrozenBalanceResidualWrapper:
         # this many policy steps late (20 ms each). Patch 109b: delayed inside the
         # joint action term, so the policy still observes its own last command
         # (as on the robot), not the delayed one.
+        # Patch 111: per robot (env._g1_action_delay, at most action_delay_steps).
         if not 0 <= int(action_delay_steps) <= 3:
             raise ValueError("action_delay_steps must be in [0, 3]")
-        self._delay_queue = DelayQueue(int(action_delay_steps))
+        self._action_delay_max = int(action_delay_steps)
         self._delay_installed = False
         # Patch 102: lowest knee target [rad]; None keeps the old behaviour.
         self._knee_floor_rad = None if knee_target_floor_rad is None else float(knee_target_floor_rad)
@@ -682,7 +663,7 @@ class FrozenBalanceResidualWrapper:
         self.last_teacher_actions = teacher_actions.detach()
         self.last_residual_actions = residual_actions.detach()
         self.last_executed_actions = executed_actions.detach()
-        if self._delay_queue.steps and not self._delay_installed:
+        if self._action_delay_max and not self._delay_installed:
             self._install_delay()
 
         # Make the decomposition available to read-only diagnostics/rewards
@@ -699,11 +680,19 @@ class FrozenBalanceResidualWrapper:
 
     def _install_delay(self):
         """Patch 109b: delay only what the joint action term applies."""
+        from .domain_randomization import LagBuffer, robot_delays
+
         env = self.unwrapped
         term = env.action_manager.get_term("JointPositionAction")
         apply_now = term.process_actions
-        queue = self._delay_queue
-        term.process_actions = lambda actions: apply_now(queue(actions, env.episode_length_buf == 0))
+        top = self._action_delay_max
+        buffer = LagBuffer(top)
+
+        def delayed(actions):
+            buffer.push(actions, env.episode_length_buf == 0)
+            return apply_now(buffer.read(robot_delays(env, "_g1_action_delay", top)))
+
+        term.process_actions = delayed
         self._delay_installed = True
 
     def _gated(self, residual_actions: torch.Tensor) -> torch.Tensor:

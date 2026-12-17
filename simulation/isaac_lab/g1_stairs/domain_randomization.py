@@ -28,6 +28,14 @@ at 1.0 at the heel and 0.5 at the toe). The value is drawn once per robot from
 friction_range and, with friction_ramp_iterations > 0, eased in from 1.0 (the
 stairs' own friction, combined by multiply) to the drawn value over that many
 training iterations. Replays use the drawn value directly.
+
+Patch 111: command and sensor delay in training. With delay_random, every
+robot draws its own delay at each reset, uniform in 0..action_delay_steps
+(commands) and 0..obs_delay_steps (joint and IMU readings), independently.
+With delay_ramp_iterations > 0 a drawn delay is kept with probability rising
+from 0 to 1 over that many iterations (otherwise 0), so the share of delayed
+robots grows gradually. Without delay_random (replay probes) every robot has
+the full delay.
 """
 
 from __future__ import annotations
@@ -40,7 +48,7 @@ KEYS = {"friction", "mass", "push", "obs_noise", "stair_offset_m", "height_scan_
         "friction_range", "mass_range_kg", "ramp_iterations", "ramp_start", "fixed_scale",
         "ramp_max", "friction_ramp_iterations", "action_delay_steps",
         "motor_strength_scale", "pd_gain_scale", "com_offset_x_m", "armature_scale",
-        "obs_delay_steps"}
+        "obs_delay_steps", "delay_random", "delay_ramp_iterations"}
 # Patch 110: proprioceptive terms a real robot reads late (joint encoders, IMU).
 SENSOR_TERMS = ("base_ang_vel", "projected_gravity", "joint_pos_rel", "joint_vel_rel")
 STEPS_PER_ITERATION = 24      # agent_cfg.StairPPORunnerCfg.num_steps_per_env
@@ -130,6 +138,13 @@ def validate_domain_cfg(cfg):
     if not 0 <= obs_delay <= 3:
         raise ValueError("obs_delay_steps must be in [0, 3]")
     out["com_offset_x_m"], out["armature_scale"], out["obs_delay_steps"] = com, arm, obs_delay
+    out["delay_random"] = bool(cfg.get("delay_random", False))
+    if out["delay_random"] and not (delay or obs_delay):
+        raise ValueError("delay_random needs action_delay_steps or obs_delay_steps > 0")
+    delay_ramp = int(cfg.get("delay_ramp_iterations", 0))
+    if delay_ramp < 0 or (delay_ramp and not out["delay_random"]):
+        raise ValueError("delay_ramp_iterations must be >= 0 and needs delay_random")
+    out["delay_ramp_iterations"] = delay_ramp
     robot_probe = (delay or obs_delay or com or out["motor_strength_scale"] != 1.0
                    or out["pd_gain_scale"] != 1.0 or arm != 1.0)
     if not any(out[k] for k in ("friction", "mass", "push", "obs_noise")) and lo == hi == 0.0 and not robot_probe:
@@ -211,6 +226,7 @@ def reset_stair_belief(env, env_ids) -> None:
         env._g1_dr_scale = scale
     if dr["friction"]:
         _apply_friction(env, dr)
+    _draw_delays(env, dr, env_ids)
     lo, hi = dr["stair_offset_m"]
     if lo == 0.0 and hi == 0.0:
         return
@@ -242,30 +258,77 @@ def scale_actuators(actuators, strength, gains, armature=1.0) -> None:
         act.armature = _scaled(act.armature, armature)
 
 
+class LagBuffer:
+    """Patch 111: the last ``max_steps + 1`` values; ``read(delay)`` gives each
+    robot the value from ``delay[i]`` pushes ago. Robots marked ``fresh`` (first
+    step of an episode) have their history refilled with the current value."""
+
+    def __init__(self, max_steps: int):
+        self.max_steps, self.history = max_steps, None
+
+    def push(self, now, fresh, replace_newest=False):
+        now = now.detach().clone()
+        if self.history is None:
+            self.history = [now.clone() for _ in range(self.max_steps + 1)]
+        elif replace_newest:
+            self.history[-1] = now
+        else:
+            self.history = self.history[1:] + [now]
+        for old in self.history:
+            old[fresh] = now[fresh]
+
+    def read(self, delay):
+        stacked = torch.stack(self.history)                       # [max+1, N, ...]
+        rows = torch.arange(stacked.shape[1], device=stacked.device)
+        return stacked[self.max_steps - delay.to(stacked.device), rows].clone()
+
+
+def robot_delays(env, attr: str, max_steps: int):
+    """[N] per-robot delay in policy steps (patch 111); the full delay until drawn."""
+    d = getattr(env, attr, None)
+    return torch.full((env.num_envs,), max_steps, dtype=torch.long) if d is None else d
+
+
+def delay_share(dr, step: int) -> float:
+    """Probability that a drawn delay is kept (patch 111): 1 without a ramp."""
+    ramp = dr.get("delay_ramp_iterations", 0)
+    return 1.0 if not ramp else min(step / (STEPS_PER_ITERATION * ramp), 1.0)
+
+
+def _draw_delays(env, dr, env_ids) -> None:
+    """Per-robot command and sensor delays for the robots being reset."""
+    if not (dr.get("action_delay_steps") or dr.get("obs_delay_steps")):
+        return
+    ids = torch.arange(env.num_envs) if env_ids is None else env_ids.cpu()
+    share = delay_share(dr, int(env.common_step_counter))
+    for attr, key in (("_g1_action_delay", "action_delay_steps"), ("_g1_obs_delay", "obs_delay_steps")):
+        top = dr[key]
+        if getattr(env, attr, None) is None:
+            setattr(env, attr, torch.full((env.num_envs,), top, dtype=torch.long))
+        if not dr["delay_random"]:
+            continue
+        draw = torch.randint(0, top + 1, (len(ids),))
+        draw[torch.rand(len(ids)) >= share] = 0
+        getattr(env, attr)[ids] = draw
+
+
 class SensorDelay:
-    """Patch 110: an observation term whose value arrives ``steps`` policy steps
-    late. The queue advances once per env step (common_step_counter); a second
-    call in the same step replaces the newest entry. Robots on their first step
-    (episode_length_buf == 0) have their queue refilled with the current value."""
+    """Patch 110: an observation term whose value arrives late. Patch 111: by
+    each robot's own delay (env._g1_obs_delay, at most ``steps``). The history
+    advances once per env step (common_step_counter); a second call in the same
+    step replaces the newest entry."""
 
     def __init__(self, func, steps: int):
-        self.func, self.steps, self.queue, self.counter = func, steps, None, None
+        self.func, self.steps, self.buffer, self.counter = func, steps, LagBuffer(steps), None
         functools.update_wrapper(self, func)  # keeps the signature the manager checks
 
     def __call__(self, env, *args, **kwargs):
-        now = self.func(env, *args, **kwargs).clone()
+        now = self.func(env, *args, **kwargs)
         step = int(env.common_step_counter)
-        if self.queue is None:
-            self.queue = [now.clone() for _ in range(self.steps + 1)]
-        elif step != self.counter:
-            self.queue = self.queue[1:] + [now]
-        else:
-            self.queue[-1] = now
-        self.counter = step
         fresh = env.episode_length_buf == 0
-        for old in self.queue:
-            old[fresh] = now[fresh]
-        return self.queue[0].clone()
+        self.buffer.push(now, fresh, replace_newest=step == self.counter)
+        self.counter = step
+        return self.buffer.read(robot_delays(env, "_g1_obs_delay", self.steps))
 
 
 def friction_scale(dr, step: int) -> float:
