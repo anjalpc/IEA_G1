@@ -485,3 +485,16 @@ def test_knee_floor_ramp_needs_a_floor():
     from simulation.isaac_lab.g1_stairs.balance_residual import FrozenBalanceResidualWrapper
     with pytest.raises(ValueError, match="knee_floor_ramp_iterations"):
         FrozenBalanceResidualWrapper(object(), scale_by_joint={}, knee_floor_ramp_iterations=100)
+
+
+def test_delay_queue_returns_the_action_from_k_steps_ago():
+    from simulation.isaac_lab.g1_stairs.balance_residual import DelayQueue
+    q = DelayQueue(2)
+    no = torch.tensor([False, False])
+    a = [torch.full((2, 3), float(i)) for i in range(5)]
+    out = [q(x, no) for x in a]
+    assert torch.equal(out[0], a[0]) and torch.equal(out[1], a[0])   # filled with the first action
+    assert torch.equal(out[2], a[0]) and torch.equal(out[3], a[1]) and torch.equal(out[4], a[2])
+    fresh = q(torch.full((2, 3), 9.0), torch.tensor([True, False]))  # robot 0 restarts
+    assert fresh[0, 0] == 9.0 and fresh[1, 0] == 3.0
+    assert torch.equal(DelayQueue(0)(a[4], no), a[4])

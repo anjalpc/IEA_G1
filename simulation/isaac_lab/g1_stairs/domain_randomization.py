@@ -36,7 +36,8 @@ import torch
 
 KEYS = {"friction", "mass", "push", "obs_noise", "stair_offset_m", "height_scan_noise_m",
         "friction_range", "mass_range_kg", "ramp_iterations", "ramp_start", "fixed_scale",
-        "ramp_max", "friction_ramp_iterations"}
+        "ramp_max", "friction_ramp_iterations", "action_delay_steps",
+        "motor_strength_scale", "pd_gain_scale"}
 STEPS_PER_ITERATION = 24      # agent_cfg.StairPPORunnerCfg.num_steps_per_env
 PUSH_TERM = "push_robot"
 MAX_OFFSET_M = 0.05
@@ -84,6 +85,17 @@ def validate_domain_cfg(cfg):
     if fric_ramp < 0 or (fric_ramp and not out["friction"]):
         raise ValueError("friction_ramp_iterations must be >= 0 and needs friction")
     out["friction_ramp_iterations"] = fric_ramp
+    # Patch 109: sim-to-real probes (late commands, weaker or stronger motors,
+    # softer or stiffer joints); 0 / 1.0 / 1.0 is the nominal robot.
+    delay = int(cfg.get("action_delay_steps", 0))
+    if not 0 <= delay <= 3:
+        raise ValueError("action_delay_steps must be in [0, 3]")
+    out["action_delay_steps"] = delay
+    for key in ("motor_strength_scale", "pd_gain_scale"):
+        s = float(cfg.get(key, 1.0))
+        if not 0.5 <= s <= 1.5:
+            raise ValueError(f"{key} must be in [0.5, 1.5]")
+        out[key] = s
     ramp = int(cfg.get("ramp_iterations", 0))
     start = float(cfg.get("ramp_start", 0.0))
     if ramp < 0 or not 0.0 <= start <= 1.0:
@@ -101,7 +113,8 @@ def validate_domain_cfg(cfg):
     if fixed is not None and not 0.0 < float(fixed) <= 1.0:
         raise ValueError("fixed_scale must be in (0, 1]")
     out["fixed_scale"] = None if fixed is None else float(fixed)
-    if not any(out[k] for k in ("friction", "mass", "push", "obs_noise")) and lo == hi == 0.0:
+    robot_probe = delay or out["motor_strength_scale"] != 1.0 or out["pd_gain_scale"] != 1.0
+    if not any(out[k] for k in ("friction", "mass", "push", "obs_noise")) and lo == hi == 0.0 and not robot_probe:
         return None
     return out
 
@@ -132,6 +145,7 @@ def apply_domain_randomization(env_cfg, dr) -> None:
         return
     from .env_cfg import _UPSTREAM
 
+    scale_actuators(env_cfg.scene.robot.actuators, dr["motor_strength_scale"], dr["pd_gain_scale"])
     upstream = _UPSTREAM.EventCfg()
     # Friction (patch 106) is written by reset_stair_belief, not an upstream term.
     if dr["mass"]:
@@ -175,6 +189,23 @@ def reset_stair_belief(env, env_ids) -> None:
     ids = torch.arange(env.num_envs, device=env.device) if env_ids is None else env_ids
     draw = torch.empty(len(ids), device=env.device).uniform_(lo * scale, hi * scale)
     env._g1_stair_belief_offset[ids] = draw
+
+
+def _scaled(value, s):
+    """A gain or limit given as a number or as {joint pattern: number}, times s."""
+    if value is None or s == 1.0:
+        return value
+    if isinstance(value, dict):
+        return {k: v * s for k, v in value.items()}
+    return value * s
+
+
+def scale_actuators(actuators, strength, gains) -> None:
+    """Patch 109: effort limits times ``strength``, PD stiffness and damping times ``gains``."""
+    for act in actuators.values():
+        act.effort_limit_sim = _scaled(act.effort_limit_sim, strength)
+        act.stiffness = _scaled(act.stiffness, gains)
+        act.damping = _scaled(act.damping, gains)
 
 
 def friction_scale(dr, step: int) -> float:

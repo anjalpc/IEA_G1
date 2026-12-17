@@ -14,7 +14,8 @@ def test_validate():
                    "stair_offset_m": (-0.03, 0.03), "height_scan_noise_m": 0.0,
                    "friction_range": (0.3, 1.0), "mass_range_kg": (-1.0, 3.0),
                    "ramp_iterations": 0, "ramp_start": 0.0, "fixed_scale": None,
-                   "ramp_max": 1.0, "friction_ramp_iterations": 0}
+                   "ramp_max": 1.0, "friction_ramp_iterations": 0,
+                   "action_delay_steps": 0, "motor_strength_scale": 1.0, "pd_gain_scale": 1.0}
     legacy_off = {"enabled": False, "rigid_body_material": False, "added_mass": False,
                   "pushes": False, "observation_noise": False, "action_latency": False}
     assert validate_domain_cfg(legacy_off) is None          # every resolved config carries this
@@ -251,3 +252,23 @@ def test_friction_ramp_needs_friction():
                 {"friction": True, "friction_ramp_iterations": -1}):
         with pytest.raises(ValueError):
             validate_domain_cfg(bad)
+
+
+def test_robot_probes_validate_and_switch_randomisation_on():
+    dr = validate_domain_cfg({"action_delay_steps": 2})
+    assert dr["action_delay_steps"] == 2 and dr["motor_strength_scale"] == 1.0 and not dr["push"]
+    assert validate_domain_cfg({"pd_gain_scale": 0.9})["pd_gain_scale"] == 0.9
+    for bad in ({"action_delay_steps": 4}, {"motor_strength_scale": 0.4}, {"pd_gain_scale": 1.6}):
+        with pytest.raises(ValueError):
+            validate_domain_cfg(bad)
+
+
+def test_scale_actuators_scales_numbers_and_joint_maps():
+    from simulation.isaac_lab.g1_stairs.domain_randomization import scale_actuators
+    knee = SimpleNamespace(effort_limit_sim=139.0, stiffness={".*_knee_.*": 150.0}, damping={".*_knee_.*": 4.0})
+    arm = SimpleNamespace(effort_limit_sim=25.0, stiffness=40.0, damping=10.0)
+    scale_actuators({"knee": knee, "arm": arm}, 0.9, 1.1)
+    assert knee.effort_limit_sim == pytest.approx(125.1) and arm.effort_limit_sim == pytest.approx(22.5)
+    assert knee.stiffness[".*_knee_.*"] == pytest.approx(165.0) and arm.damping == pytest.approx(11.0)
+    scale_actuators({"arm": arm}, 1.0, 1.0)
+    assert arm.stiffness == pytest.approx(44.0)                       # nominal leaves it alone

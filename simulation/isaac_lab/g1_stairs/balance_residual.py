@@ -407,6 +407,26 @@ def ramped(start, final, ramp_iterations, step):
     return start + (final - start) * progress
 
 
+class DelayQueue:
+    """Return the action from ``steps`` calls ago (patch 109). A robot whose
+    episode restarts (``fresh``) has its queue refilled with its current action."""
+
+    def __init__(self, steps: int):
+        self.steps = steps
+        self.queue = None
+
+    def __call__(self, actions, fresh):
+        if not self.steps:
+            return actions
+        actions = actions.detach().clone()
+        if self.queue is None:
+            self.queue = [actions.clone() for _ in range(self.steps)]
+        for old in self.queue:
+            old[fresh] = actions[fresh]
+        self.queue.append(actions)
+        return self.queue.pop(0)
+
+
 def floor_knee_actions(executed, floor_raw, knee_ids):
     """Patch 102: knee commands kept at or above ``floor_raw`` (raw action
     units), other joints unchanged. A knee target beyond the hard stop
@@ -493,8 +513,14 @@ class FrozenBalanceResidualWrapper:
         knee_floor_ramp_iterations: int = 0,
         arm_hold_fraction: float | None = None,
         arm_hold_ramp_iterations: int = 0,
+        action_delay_steps: int = 0,
     ) -> None:
         self._wrapped = wrapped
+        # Patch 109 (sim-to-real probe): the executed action reaches the robot
+        # this many policy steps late (20 ms each); delayed_actions keeps the queue.
+        if not 0 <= int(action_delay_steps) <= 3:
+            raise ValueError("action_delay_steps must be in [0, 3]")
+        self._delay_queue = DelayQueue(int(action_delay_steps))
         # Patch 102: lowest knee target [rad]; None keeps the old behaviour.
         self._knee_floor_rad = None if knee_target_floor_rad is None else float(knee_target_floor_rad)
         if self._knee_floor_rad is not None and not -0.087 <= self._knee_floor_rad <= 0.3:
@@ -653,6 +679,7 @@ class FrozenBalanceResidualWrapper:
         self.last_teacher_actions = teacher_actions.detach()
         self.last_residual_actions = residual_actions.detach()
         self.last_executed_actions = executed_actions.detach()
+        executed_actions = self._delay_queue(executed_actions, self.unwrapped.episode_length_buf == 0)
 
         # Make the decomposition available to read-only diagnostics/rewards
         # without changing the ActionManager contract.
@@ -784,6 +811,8 @@ def wrap_balance_residual_from_config(wrapped, resolved_config: dict[str, Any], 
         raise ValueError("balance_residual_control must be a mapping")
     if not cfg.get("enabled", False):
         return wrapped
+    from .domain_randomization import validate_domain_cfg
+    dr = validate_domain_cfg(resolved_config.get("domain_randomization"))
 
     teacher = cfg.get("teacher_checkpoint")
     teacher_onnx = cfg.get("teacher_onnx")
@@ -820,4 +849,5 @@ def wrap_balance_residual_from_config(wrapped, resolved_config: dict[str, Any], 
         knee_floor_ramp_iterations=int(cfg.get("knee_floor_ramp_iterations", 0)) if training else 0,
         arm_hold_fraction=cfg.get("arm_hold_fraction"),
         arm_hold_ramp_iterations=int(cfg.get("arm_hold_ramp_iterations", 0)) if training else 0,
+        action_delay_steps=(dr or {}).get("action_delay_steps", 0),
     )

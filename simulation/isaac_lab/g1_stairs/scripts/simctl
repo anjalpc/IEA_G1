@@ -968,8 +968,8 @@ cd /workspace/IEA_G1
 # as seed k). Single-robot replays were GPU-bound on the A10G (3 in parallel
 # 107 s vs 55 s alone), so batching robots is the speed-up, not processes.
 cmd_traces() {
-    local USAGE="Usage: simctl traces [<checkpoint>...] [--parallel <n>] [--robots <n>] [--name <tag>] [--symmetry check|average] [--heights <m,m,...>] [--executed-clip <x>] [--residual-gate <fade_s>] [--speed <m/s>] [--raw-teacher] [--ramp <s>] [--raw-start <s>] [--clock-level <s>] [--clock-stairs <s>] [--tread-shift <m[,m[,m]]>] [--waist-pitch-off] [--walk-in <m>] [--resync-clock] [--stop <s>] [--walk-stop <m>] [--rear-foot] [--approach-gap <m>] [--dr friction,mass,push,noise,scan|none] [--dr-like <run>] [--dr-scale <0-1>] [--friction-range <lo,hi>] [--stair-offset <m>] [--tread-depth <m>] [--arm-hold] [--arm-hold-fraction <f>] [--knee-floor <rad>] [--level-off] [--wait]"
-    local CKPTS=() PARALLEL=3 LAST_ROBOTS=10 NAME=traces SYM=check ONLY="" EXEC_CLIP="" GATE="" SPEED="" RAW="" RAMP="" RAW_START="" CLOCK_LEVEL="" CLOCK_STAIRS="" TSHIFT="" WAIST_OFF="" WALK_IN="" RESYNC="" STOP="" WALK_STOP="" REAR="" GAP="" DR="" DR_LIKE="" DR_SCALE="" FRANGE="" SOFF="" TREAD_DEPTH="" ARM_HOLD="" ARM_FRAC="" KNEE_FLOOR="" LEVEL_OFF="" WAIT=0
+    local USAGE="Usage: simctl traces [<checkpoint>...] [--parallel <n>] [--robots <n>] [--name <tag>] [--symmetry check|average] [--heights <m,m,...>] [--executed-clip <x>] [--residual-gate <fade_s>] [--speed <m/s>] [--raw-teacher] [--ramp <s>] [--raw-start <s>] [--clock-level <s>] [--clock-stairs <s>] [--tread-shift <m[,m[,m]]>] [--waist-pitch-off] [--walk-in <m>] [--resync-clock] [--stop <s>] [--walk-stop <m>] [--rear-foot] [--approach-gap <m>] [--dr friction,mass,push,noise,scan|none] [--dr-like <run>] [--dr-scale <0-1>] [--friction-range <lo,hi>] [--action-delay <0-3>] [--motor-scale <0.5-1.5>] [--pd-scale <0.5-1.5>] [--stair-offset <m>] [--tread-depth <m>] [--arm-hold] [--arm-hold-fraction <f>] [--knee-floor <rad>] [--level-off] [--wait]"
+    local CKPTS=() PARALLEL=3 LAST_ROBOTS=10 NAME=traces SYM=check ONLY="" EXEC_CLIP="" GATE="" SPEED="" RAW="" RAMP="" RAW_START="" CLOCK_LEVEL="" CLOCK_STAIRS="" TSHIFT="" WAIST_OFF="" WALK_IN="" RESYNC="" STOP="" WALK_STOP="" REAR="" GAP="" DR="" DR_LIKE="" DR_SCALE="" FRANGE="" ROBOT_PROBE="" SOFF="" TREAD_DEPTH="" ARM_HOLD="" ARM_FRAC="" KNEE_FLOOR="" LEVEL_OFF="" WAIT=0
     while [ $# -gt 0 ]; do
         case "$1" in
             --parallel) PARALLEL="${2:?$USAGE}"; shift 2 ;;
@@ -1033,6 +1033,10 @@ cmd_traces() {
             --dr-scale) DR_SCALE="${2:?$USAGE}"; shift 2 ;;
             # Patch 107: replay friction from this range instead of the run's (needs --dr friction).
             --friction-range) FRANGE="${2:?$USAGE}"; shift 2 ;;
+            # Patch 109: sim-to-real probes (late commands, motor strength, PD gains).
+            --action-delay) ROBOT_PROBE="$ROBOT_PROBE action_delay_steps=${2:?$USAGE}"; shift 2 ;;
+            --motor-scale) ROBOT_PROBE="$ROBOT_PROBE motor_strength_scale=${2:?$USAGE}"; shift 2 ;;
+            --pd-scale) ROBOT_PROBE="$ROBOT_PROBE pd_gain_scale=${2:?$USAGE}"; shift 2 ;;
             --stair-offset) SOFF="${2:?$USAGE}"; shift 2 ;;
             # Patch 93: replay on treads of this depth (trained on 0.25 m).
             --tread-depth) TREAD_DEPTH="${2:?$USAGE}"; shift 2 ;;
@@ -1080,7 +1084,7 @@ cmd_traces() {
     CFG="experiments/g1_stairs/runs/${RUN_ID}/resolved_config.yaml"
     EVAL="experiments/g1_stairs/outputs/evaluation/${NAME}/${RUN_ID}"
     [ -f "$CFG" ] || { echo "Resolved config not found: $CFG" >&2; exit 1; }
-    if [ -n "$EXEC_CLIP$GATE$SPEED$RAW$RAMP$RAW_START$CLOCK_LEVEL$CLOCK_STAIRS$TSHIFT$WAIST_OFF$WALK_IN$RESYNC$STOP$WALK_STOP$REAR$GAP$DR$DR_LIKE$DR_SCALE$FRANGE$SOFF$TREAD_DEPTH$ARM_HOLD$ARM_FRAC$KNEE_FLOOR$LEVEL_OFF" ]; then
+    if [ -n "$EXEC_CLIP$GATE$SPEED$RAW$RAMP$RAW_START$CLOCK_LEVEL$CLOCK_STAIRS$TSHIFT$WAIST_OFF$WALK_IN$RESYNC$STOP$WALK_STOP$REAR$GAP$DR$DR_LIKE$DR_SCALE$FRANGE$ROBOT_PROBE$SOFF$TREAD_DEPTH$ARM_HOLD$ARM_FRAC$KNEE_FLOOR$LEVEL_OFF" ]; then
         [ "$NAME" != traces ] || { echo "probe options (--executed-clip --residual-gate --speed --raw-teacher --ramp) need --name <tag> (keeps probe traces apart)" >&2; exit 1; }
         mkdir -p "$EVAL"
         local LIKE_CFG=""
@@ -1088,9 +1092,9 @@ cmd_traces() {
             LIKE_CFG="experiments/g1_stairs/runs/${DR_LIKE}/resolved_config.yaml"
             [ -f "$LIKE_CFG" ] || { echo "--dr-like: resolved config not found: $LIKE_CFG" >&2; exit 1; }
         fi
-        python3 - "$CFG" "$EVAL/resolved_config_probe.yaml" "$EXEC_CLIP" "$GATE" "$SPEED" "$RAW" "$RAMP" "$RAW_START" "$CLOCK_LEVEL" "$LEVEL_OFF" "$CLOCK_STAIRS" "$TSHIFT" "$WAIST_OFF" "$WALK_IN" "$RESYNC" "$STOP" "$WALK_STOP" "$REAR" "$GAP" "$DR" "$SOFF" "$LIKE_CFG" "$DR_SCALE" "$TREAD_DEPTH" "$ARM_HOLD" "$KNEE_FLOOR" "$ARM_FRAC" "$FRANGE" <<'PY' || exit 1
+        python3 - "$CFG" "$EVAL/resolved_config_probe.yaml" "$EXEC_CLIP" "$GATE" "$SPEED" "$RAW" "$RAMP" "$RAW_START" "$CLOCK_LEVEL" "$LEVEL_OFF" "$CLOCK_STAIRS" "$TSHIFT" "$WAIST_OFF" "$WALK_IN" "$RESYNC" "$STOP" "$WALK_STOP" "$REAR" "$GAP" "$DR" "$SOFF" "$LIKE_CFG" "$DR_SCALE" "$TREAD_DEPTH" "$ARM_HOLD" "$KNEE_FLOOR" "$ARM_FRAC" "$FRANGE" "$ROBOT_PROBE" <<'PY' || exit 1
 import sys, yaml
-cfg = yaml.safe_load(open(sys.argv[1])); clip, gate, speed, raw, ramp, raw_start, clock_level, level_off, clock_stairs, tshift, waist_off, walk_in, resync, stop, walk_stop, rear, gap, dr, soff, like_cfg, dr_scale, tread_depth, arm_hold, knee_floor, arm_frac, frange = sys.argv[3:29]
+cfg = yaml.safe_load(open(sys.argv[1])); clip, gate, speed, raw, ramp, raw_start, clock_level, level_off, clock_stairs, tshift, waist_off, walk_in, resync, stop, walk_stop, rear, gap, dr, soff, like_cfg, dr_scale, tread_depth, arm_hold, knee_floor, arm_frac, frange, robot_probe = sys.argv[3:30]
 ctl = cfg.get("balance_residual_control")
 if not isinstance(ctl, dict) or "executed_clip" not in ctl:
     sys.exit("run has no balance_residual_control.executed_clip")
@@ -1282,6 +1286,20 @@ if dr or soff:
         d["fixed_scale"] = float(dr_scale)
     cfg["domain_randomization"] = d
     print(f"Probe: domain randomisation {d} (stair offset +: robot believes the stairs are further away)", file=sys.stderr)
+if robot_probe:
+    # Patch 109: added on top of whatever --dr left (none, single factors or the run's).
+    d = cfg.get("domain_randomization") or {}
+    for item in robot_probe.split():
+        key, value = item.split("=")
+        try:
+            d[key] = int(value) if key == "action_delay_steps" else float(value)
+        except ValueError:
+            sys.exit(f"{key} needs a number")
+        ok = d[key] in (0, 1, 2, 3) if key == "action_delay_steps" else 0.5 <= d[key] <= 1.5
+        if not ok:
+            sys.exit("--action-delay takes 0-3 policy steps; --motor-scale and --pd-scale take 0.5-1.5")
+    cfg["domain_randomization"] = d
+    print(f"Probe: robot {robot_probe.strip()}", file=sys.stderr)
 if gap:
     g = float(gap)
     if not 0.14 <= g < 0.20:
