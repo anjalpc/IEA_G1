@@ -32,12 +32,17 @@ training iterations. Replays use the drawn value directly.
 
 from __future__ import annotations
 
+import functools
+
 import torch
 
 KEYS = {"friction", "mass", "push", "obs_noise", "stair_offset_m", "height_scan_noise_m",
         "friction_range", "mass_range_kg", "ramp_iterations", "ramp_start", "fixed_scale",
         "ramp_max", "friction_ramp_iterations", "action_delay_steps",
-        "motor_strength_scale", "pd_gain_scale"}
+        "motor_strength_scale", "pd_gain_scale", "com_offset_x_m", "armature_scale",
+        "obs_delay_steps"}
+# Patch 110: proprioceptive terms a real robot reads late (joint encoders, IMU).
+SENSOR_TERMS = ("base_ang_vel", "projected_gravity", "joint_pos_rel", "joint_vel_rel")
 STEPS_PER_ITERATION = 24      # agent_cfg.StairPPORunnerCfg.num_steps_per_env
 PUSH_TERM = "push_robot"
 MAX_OFFSET_M = 0.05
@@ -113,7 +118,20 @@ def validate_domain_cfg(cfg):
     if fixed is not None and not 0.0 < float(fixed) <= 1.0:
         raise ValueError("fixed_scale must be in (0, 1]")
     out["fixed_scale"] = None if fixed is None else float(fixed)
-    robot_probe = delay or out["motor_strength_scale"] != 1.0 or out["pd_gain_scale"] != 1.0
+    # Patch 110: torso centre of mass moved forward (+) or back (m), joint
+    # armature (rotor inertia) scaled, sensor readings late by whole policy steps.
+    com = float(cfg.get("com_offset_x_m", 0.0))
+    if not -0.05 <= com <= 0.05:
+        raise ValueError("com_offset_x_m must be in [-0.05, 0.05]")
+    arm = float(cfg.get("armature_scale", 1.0))
+    if not 0.5 <= arm <= 3.0:
+        raise ValueError("armature_scale must be in [0.5, 3.0]")
+    obs_delay = int(cfg.get("obs_delay_steps", 0))
+    if not 0 <= obs_delay <= 3:
+        raise ValueError("obs_delay_steps must be in [0, 3]")
+    out["com_offset_x_m"], out["armature_scale"], out["obs_delay_steps"] = com, arm, obs_delay
+    robot_probe = (delay or obs_delay or com or out["motor_strength_scale"] != 1.0
+                   or out["pd_gain_scale"] != 1.0 or arm != 1.0)
     if not any(out[k] for k in ("friction", "mass", "push", "obs_noise")) and lo == hi == 0.0 and not robot_probe:
         return None
     return out
@@ -145,7 +163,19 @@ def apply_domain_randomization(env_cfg, dr) -> None:
         return
     from .env_cfg import _UPSTREAM
 
-    scale_actuators(env_cfg.scene.robot.actuators, dr["motor_strength_scale"], dr["pd_gain_scale"])
+    scale_actuators(env_cfg.scene.robot.actuators, dr["motor_strength_scale"], dr["pd_gain_scale"],
+                    dr["armature_scale"])
+    if dr["com_offset_x_m"]:
+        from isaaclab.envs import mdp
+        from isaaclab.managers import EventTermCfg, SceneEntityCfg
+        x = dr["com_offset_x_m"]
+        env_cfg.events.g1_com_offset = EventTermCfg(
+            func=mdp.randomize_rigid_body_com, mode="startup",
+            params={"com_range": {"x": (x, x)}, "asset_cfg": SceneEntityCfg("robot", body_names="torso_link")})
+    if dr["obs_delay_steps"]:
+        for name in SENSOR_TERMS:
+            term = getattr(env_cfg.observations.policy, name)
+            term.func = SensorDelay(term.func, dr["obs_delay_steps"])
     upstream = _UPSTREAM.EventCfg()
     # Friction (patch 106) is written by reset_stair_belief, not an upstream term.
     if dr["mass"]:
@@ -200,12 +230,42 @@ def _scaled(value, s):
     return value * s
 
 
-def scale_actuators(actuators, strength, gains) -> None:
-    """Patch 109: effort limits times ``strength``, PD stiffness and damping times ``gains``."""
+def scale_actuators(actuators, strength, gains, armature=1.0) -> None:
+    """Patch 109: effort limits times ``strength``, PD stiffness and damping times
+    ``gains``. Patch 110: joint armature times ``armature``."""
     for act in actuators.values():
         act.effort_limit_sim = _scaled(act.effort_limit_sim, strength)
         act.stiffness = _scaled(act.stiffness, gains)
         act.damping = _scaled(act.damping, gains)
+        if armature != 1.0 and act.armature is None:
+            raise ValueError("armature_scale needs an armature set in the actuator config (None means USD)")
+        act.armature = _scaled(act.armature, armature)
+
+
+class SensorDelay:
+    """Patch 110: an observation term whose value arrives ``steps`` policy steps
+    late. The queue advances once per env step (common_step_counter); a second
+    call in the same step replaces the newest entry. Robots on their first step
+    (episode_length_buf == 0) have their queue refilled with the current value."""
+
+    def __init__(self, func, steps: int):
+        self.func, self.steps, self.queue, self.counter = func, steps, None, None
+        functools.update_wrapper(self, func)  # keeps the signature the manager checks
+
+    def __call__(self, env, *args, **kwargs):
+        now = self.func(env, *args, **kwargs).clone()
+        step = int(env.common_step_counter)
+        if self.queue is None:
+            self.queue = [now.clone() for _ in range(self.steps + 1)]
+        elif step != self.counter:
+            self.queue = self.queue[1:] + [now]
+        else:
+            self.queue[-1] = now
+        self.counter = step
+        fresh = env.episode_length_buf == 0
+        for old in self.queue:
+            old[fresh] = now[fresh]
+        return self.queue[0].clone()
 
 
 def friction_scale(dr, step: int) -> float:

@@ -15,7 +15,8 @@ def test_validate():
                    "friction_range": (0.3, 1.0), "mass_range_kg": (-1.0, 3.0),
                    "ramp_iterations": 0, "ramp_start": 0.0, "fixed_scale": None,
                    "ramp_max": 1.0, "friction_ramp_iterations": 0,
-                   "action_delay_steps": 0, "motor_strength_scale": 1.0, "pd_gain_scale": 1.0}
+                   "action_delay_steps": 0, "motor_strength_scale": 1.0, "pd_gain_scale": 1.0,
+                   "com_offset_x_m": 0.0, "armature_scale": 1.0, "obs_delay_steps": 0}
     legacy_off = {"enabled": False, "rigid_body_material": False, "added_mass": False,
                   "pushes": False, "observation_noise": False, "action_latency": False}
     assert validate_domain_cfg(legacy_off) is None          # every resolved config carries this
@@ -265,10 +266,53 @@ def test_robot_probes_validate_and_switch_randomisation_on():
 
 def test_scale_actuators_scales_numbers_and_joint_maps():
     from simulation.isaac_lab.g1_stairs.domain_randomization import scale_actuators
-    knee = SimpleNamespace(effort_limit_sim=139.0, stiffness={".*_knee_.*": 150.0}, damping={".*_knee_.*": 4.0})
-    arm = SimpleNamespace(effort_limit_sim=25.0, stiffness=40.0, damping=10.0)
+    knee = SimpleNamespace(effort_limit_sim=139.0, stiffness={".*_knee_.*": 150.0}, damping={".*_knee_.*": 4.0}, armature=0.01)
+    arm = SimpleNamespace(effort_limit_sim=25.0, stiffness=40.0, damping=10.0, armature=None)
     scale_actuators({"knee": knee, "arm": arm}, 0.9, 1.1)
     assert knee.effort_limit_sim == pytest.approx(125.1) and arm.effort_limit_sim == pytest.approx(22.5)
     assert knee.stiffness[".*_knee_.*"] == pytest.approx(165.0) and arm.damping == pytest.approx(11.0)
     scale_actuators({"arm": arm}, 1.0, 1.0)
     assert arm.stiffness == pytest.approx(44.0)                       # nominal leaves it alone
+
+
+def test_patch110_probe_keys_validate():
+    out = validate_domain_cfg({"com_offset_x_m": -0.02, "armature_scale": 2.0, "obs_delay_steps": 1})
+    assert (out["com_offset_x_m"], out["armature_scale"], out["obs_delay_steps"]) == (-0.02, 2.0, 1)
+    for bad in ({"com_offset_x_m": 0.06}, {"armature_scale": 0.4}, {"obs_delay_steps": 4}):
+        with pytest.raises(ValueError):
+            validate_domain_cfg(bad)
+
+
+def test_armature_scaling_and_usd_armature_rejected():
+    from simulation.isaac_lab.g1_stairs.domain_randomization import scale_actuators
+    leg = SimpleNamespace(effort_limit_sim=139.0, stiffness=150.0, damping=4.0, armature={".*_hip_.*": 0.01})
+    scale_actuators({"leg": leg}, 1.0, 1.0, 2.0)
+    assert leg.armature[".*_hip_.*"] == pytest.approx(0.02) and leg.stiffness == 150.0
+    usd = SimpleNamespace(effort_limit_sim=25.0, stiffness=40.0, damping=10.0, armature=None)
+    with pytest.raises(ValueError):
+        scale_actuators({"arm": usd}, 1.0, 1.0, 2.0)
+
+
+def test_sensor_delay_lags_one_step_per_env_step_and_refills_fresh_robots():
+    import inspect
+    from simulation.isaac_lab.g1_stairs.domain_randomization import SensorDelay
+    reading = {"v": None}
+    def joint_pos_rel(env, asset_cfg=None):
+        return reading["v"].clone()
+    env = SimpleNamespace(common_step_counter=0, episode_length_buf=torch.tensor([0, 0]))
+    term = SensorDelay(joint_pos_rel, 1)
+    assert list(inspect.signature(term).parameters) == ["env", "asset_cfg"]
+    seen = []
+    for step, v in enumerate((1.0, 2.0, 3.0)):
+        env.common_step_counter = step
+        env.episode_length_buf = torch.tensor([0, 0]) if step == 0 else torch.tensor([step, step])
+        reading["v"] = torch.full((2, 1), v)
+        seen.append(term(env)[0, 0].item())
+    assert seen == [1.0, 1.0, 2.0]
+    reading["v"] = torch.full((2, 1), 9.0)           # same step, second call: newest replaced, no advance
+    assert term(env)[0, 0].item() == 2.0
+    env.common_step_counter = 3
+    env.episode_length_buf = torch.tensor([0, 3])     # robot 0 restarts
+    reading["v"] = torch.full((2, 1), 4.0)
+    out = term(env)
+    assert out[0, 0].item() == 4.0 and out[1, 0].item() == 9.0

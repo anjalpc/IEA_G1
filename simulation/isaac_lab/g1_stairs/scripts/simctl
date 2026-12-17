@@ -968,7 +968,7 @@ cd /workspace/IEA_G1
 # as seed k). Single-robot replays were GPU-bound on the A10G (3 in parallel
 # 107 s vs 55 s alone), so batching robots is the speed-up, not processes.
 cmd_traces() {
-    local USAGE="Usage: simctl traces [<checkpoint>...] [--parallel <n>] [--robots <n>] [--name <tag>] [--symmetry check|average] [--heights <m,m,...>] [--executed-clip <x>] [--residual-gate <fade_s>] [--speed <m/s>] [--raw-teacher] [--ramp <s>] [--raw-start <s>] [--clock-level <s>] [--clock-stairs <s>] [--tread-shift <m[,m[,m]]>] [--waist-pitch-off] [--walk-in <m>] [--resync-clock] [--stop <s>] [--walk-stop <m>] [--rear-foot] [--approach-gap <m>] [--dr friction,mass,push,noise,scan|none] [--dr-like <run>] [--dr-scale <0-1>] [--friction-range <lo,hi>] [--action-delay <0-3>] [--motor-scale <0.5-1.5>] [--pd-scale <0.5-1.5>] [--stair-offset <m>] [--tread-depth <m>] [--arm-hold] [--arm-hold-fraction <f>] [--knee-floor <rad>] [--level-off] [--wait]"
+    local USAGE="Usage: simctl traces [<checkpoint>...] [--parallel <n>] [--robots <n>] [--name <tag>] [--symmetry check|average] [--heights <m,m,...>] [--executed-clip <x>] [--residual-gate <fade_s>] [--speed <m/s>] [--raw-teacher] [--ramp <s>] [--raw-start <s>] [--clock-level <s>] [--clock-stairs <s>] [--tread-shift <m[,m[,m]]>] [--waist-pitch-off] [--walk-in <m>] [--resync-clock] [--stop <s>] [--walk-stop <m>] [--rear-foot] [--approach-gap <m>] [--dr friction,mass,push,noise,scan|none] [--dr-like <run>] [--dr-scale <0-1>] [--friction-range <lo,hi>] [--action-delay <0-3>] [--motor-scale <0.5-1.5>] [--pd-scale <0.5-1.5>] [--com-x <m>] [--armature-scale <0.5-3>] [--obs-delay <0-3>] [--stair-offset <m>] [--tread-depth <m>] [--arm-hold] [--arm-hold-fraction <f>] [--knee-floor <rad>] [--level-off] [--wait]"
     local CKPTS=() PARALLEL=3 LAST_ROBOTS=10 NAME=traces SYM=check ONLY="" EXEC_CLIP="" GATE="" SPEED="" RAW="" RAMP="" RAW_START="" CLOCK_LEVEL="" CLOCK_STAIRS="" TSHIFT="" WAIST_OFF="" WALK_IN="" RESYNC="" STOP="" WALK_STOP="" REAR="" GAP="" DR="" DR_LIKE="" DR_SCALE="" FRANGE="" ROBOT_PROBE="" SOFF="" TREAD_DEPTH="" ARM_HOLD="" ARM_FRAC="" KNEE_FLOOR="" LEVEL_OFF="" WAIT=0
     while [ $# -gt 0 ]; do
         case "$1" in
@@ -1037,6 +1037,9 @@ cmd_traces() {
             --action-delay) ROBOT_PROBE="$ROBOT_PROBE action_delay_steps=${2:?$USAGE}"; shift 2 ;;
             --motor-scale) ROBOT_PROBE="$ROBOT_PROBE motor_strength_scale=${2:?$USAGE}"; shift 2 ;;
             --pd-scale) ROBOT_PROBE="$ROBOT_PROBE pd_gain_scale=${2:?$USAGE}"; shift 2 ;;
+            --com-x) ROBOT_PROBE="$ROBOT_PROBE com_offset_x_m=${2:?$USAGE}"; shift 2 ;;
+            --armature-scale) ROBOT_PROBE="$ROBOT_PROBE armature_scale=${2:?$USAGE}"; shift 2 ;;
+            --obs-delay) ROBOT_PROBE="$ROBOT_PROBE obs_delay_steps=${2:?$USAGE}"; shift 2 ;;
             --stair-offset) SOFF="${2:?$USAGE}"; shift 2 ;;
             # Patch 93: replay on treads of this depth (trained on 0.25 m).
             --tread-depth) TREAD_DEPTH="${2:?$USAGE}"; shift 2 ;;
@@ -1287,17 +1290,19 @@ if dr or soff:
     cfg["domain_randomization"] = d
     print(f"Probe: domain randomisation {d} (stair offset +: robot believes the stairs are further away)", file=sys.stderr)
 if robot_probe:
-    # Patch 109: added on top of whatever --dr left (none, single factors or the run's).
+    # Patch 109/110: added on top of whatever --dr left (none, single factors or the run's).
     d = cfg.get("domain_randomization") or {}
+    limits = {"action_delay_steps": (0, 3), "obs_delay_steps": (0, 3), "motor_strength_scale": (0.5, 1.5),
+              "pd_gain_scale": (0.5, 1.5), "armature_scale": (0.5, 3.0), "com_offset_x_m": (-0.05, 0.05)}
     for item in robot_probe.split():
         key, value = item.split("=")
         try:
-            d[key] = int(value) if key == "action_delay_steps" else float(value)
+            d[key] = int(value) if key.endswith("_steps") else float(value)
         except ValueError:
             sys.exit(f"{key} needs a number")
-        ok = d[key] in (0, 1, 2, 3) if key == "action_delay_steps" else 0.5 <= d[key] <= 1.5
-        if not ok:
-            sys.exit("--action-delay takes 0-3 policy steps; --motor-scale and --pd-scale take 0.5-1.5")
+        lo, hi = limits[key]
+        if not lo <= d[key] <= hi:
+            sys.exit(f"{key} must be in [{lo}, {hi}] (--action-delay/--obs-delay 0-3 steps, --motor-scale/--pd-scale 0.5-1.5, --armature-scale 0.5-3, --com-x -0.05..0.05 m)")
     cfg["domain_randomization"] = d
     print(f"Probe: robot {robot_probe.strip()}", file=sys.stderr)
 if gap:
