@@ -516,11 +516,14 @@ class FrozenBalanceResidualWrapper:
         action_delay_steps: int = 0,
     ) -> None:
         self._wrapped = wrapped
-        # Patch 109 (sim-to-real probe): the executed action reaches the robot
-        # this many policy steps late (20 ms each); delayed_actions keeps the queue.
+        # Patch 109 (sim-to-real probe): the executed action reaches the joints
+        # this many policy steps late (20 ms each). Patch 109b: delayed inside the
+        # joint action term, so the policy still observes its own last command
+        # (as on the robot), not the delayed one.
         if not 0 <= int(action_delay_steps) <= 3:
             raise ValueError("action_delay_steps must be in [0, 3]")
         self._delay_queue = DelayQueue(int(action_delay_steps))
+        self._delay_installed = False
         # Patch 102: lowest knee target [rad]; None keeps the old behaviour.
         self._knee_floor_rad = None if knee_target_floor_rad is None else float(knee_target_floor_rad)
         if self._knee_floor_rad is not None and not -0.087 <= self._knee_floor_rad <= 0.3:
@@ -679,7 +682,8 @@ class FrozenBalanceResidualWrapper:
         self.last_teacher_actions = teacher_actions.detach()
         self.last_residual_actions = residual_actions.detach()
         self.last_executed_actions = executed_actions.detach()
-        executed_actions = self._delay_queue(executed_actions, self.unwrapped.episode_length_buf == 0)
+        if self._delay_queue.steps and not self._delay_installed:
+            self._install_delay()
 
         # Make the decomposition available to read-only diagnostics/rewards
         # without changing the ActionManager contract.
@@ -692,6 +696,15 @@ class FrozenBalanceResidualWrapper:
         self._last_observations = result[0]
         return result
 
+
+    def _install_delay(self):
+        """Patch 109b: delay only what the joint action term applies."""
+        env = self.unwrapped
+        term = env.action_manager.get_term("JointPositionAction")
+        apply_now = term.process_actions
+        queue = self._delay_queue
+        term.process_actions = lambda actions: apply_now(queue(actions, env.episode_length_buf == 0))
+        self._delay_installed = True
 
     def _gated(self, residual_actions: torch.Tensor) -> torch.Tensor:
         """Scale the clipped residual by the stair-tile gate weight."""

@@ -498,3 +498,17 @@ def test_delay_queue_returns_the_action_from_k_steps_ago():
     fresh = q(torch.full((2, 3), 9.0), torch.tensor([True, False]))  # robot 0 restarts
     assert fresh[0, 0] == 9.0 and fresh[1, 0] == 3.0
     assert torch.equal(DelayQueue(0)(a[4], no), a[4])
+
+
+def test_delay_is_installed_in_the_joint_term_not_the_observed_action():
+    from types import SimpleNamespace
+    from simulation.isaac_lab.g1_stairs.balance_residual import DelayQueue, FrozenBalanceResidualWrapper
+    applied = []
+    term = SimpleNamespace(process_actions=lambda a: applied.append(a.clone()))
+    env = SimpleNamespace(episode_length_buf=torch.tensor([5]),
+                          action_manager=SimpleNamespace(get_term=lambda name: term))
+    wrapper = SimpleNamespace(unwrapped=env, _delay_queue=DelayQueue(1), _delay_installed=False)
+    FrozenBalanceResidualWrapper._install_delay(wrapper)
+    for v in (1.0, 2.0, 3.0):
+        term.process_actions(torch.full((1, 2), v))   # what the action manager calls with the command
+    assert [float(a[0, 0]) for a in applied] == [1.0, 1.0, 2.0] and wrapper._delay_installed
