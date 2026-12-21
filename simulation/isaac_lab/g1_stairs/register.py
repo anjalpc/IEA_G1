@@ -13,7 +13,7 @@ def register() -> None:
         return
     gym.register(
         id=TASK_ID,
-        entry_point="isaac_lab.g1_stairs.snapshot_reset_env:NearRiserSnapshotManagerBasedRLEnv",
+        entry_point="isaaclab.envs:ManagerBasedRLEnv",
         disable_env_checker=True,
         kwargs={
             "env_cfg_entry_point": "isaac_lab.g1_stairs.env_cfg:StairEnvCfg",
@@ -25,14 +25,13 @@ def register() -> None:
     )
 
 
-
 def register_footsteps() -> None:
-    """Register separate task for inspection; training is blocked."""
+    """Register the footstep stair task (training and replays)."""
     if FOOTSTEP_TASK_ID in gym.registry:
         return
     gym.register(
         id=FOOTSTEP_TASK_ID,
-        entry_point="isaac_lab.g1_stairs.snapshot_reset_env:FootstepManagerBasedRLEnv",
+        entry_point="isaac_lab.g1_stairs.footstep_env:FootstepManagerBasedRLEnv",
         disable_env_checker=True,
         kwargs={
             "env_cfg_entry_point": "isaac_lab.g1_stairs.env_cfg:FootstepEnvCfg",
@@ -42,15 +41,13 @@ def register_footsteps() -> None:
     )
 
 
-
-
 def register_flat_footsteps() -> None:
-    """Register the isolated flat-footstep runtime diagnostic."""
+    """Register the flat footstep task (flat bootstrap stage)."""
     if FLAT_FOOTSTEP_TASK_ID in gym.registry:
         return
     gym.register(
         id=FLAT_FOOTSTEP_TASK_ID,
-        entry_point="isaac_lab.g1_stairs.snapshot_reset_env:FootstepManagerBasedRLEnv",
+        entry_point="isaac_lab.g1_stairs.footstep_env:FootstepManagerBasedRLEnv",
         disable_env_checker=True,
         kwargs={
             "env_cfg_entry_point": "isaac_lab.g1_stairs.env_cfg:FlatFootstepEnvCfg",

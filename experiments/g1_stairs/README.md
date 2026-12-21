@@ -32,9 +32,7 @@ terrain contract) through `inheritance.base_config`.
 
 Configs of earlier approaches (specialist, geometry locomotion, c3 to c7,
 albert, g1_stair_v*) and the pre-specialist archive were removed from the
-working tree on 2026-12-21. They remain in Git history. The few that the test
-suite still uses are fixtures under
-`simulation/isaac_lab/g1_stairs/tests/fixtures/configs/`.
+working tree on 2026-12-21. They remain in Git history.
 
 ## Thesis target staircase
 

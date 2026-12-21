@@ -8,7 +8,6 @@ import argparse
 import hashlib
 import json
 import os
-import subprocess
 import sys
 import yaml
 from datetime import datetime, timezone
@@ -94,27 +93,6 @@ def sha256(path: Path) -> str:
             digest.update(chunk)
 
     return digest.hexdigest()
-
-
-def git_head(path: Path) -> str | None:
-    try:
-        return subprocess.check_output(
-            ["git", "-C", str(path), "rev-parse", "HEAD"],
-            text=True,
-        ).strip()
-    except Exception:
-        return None
-
-
-def git_diff_sha(path: Path) -> str | None:
-    try:
-        payload = subprocess.check_output(
-            ["git", "-C", str(path), "diff", "--binary"],
-        )
-    except Exception:
-        return None
-
-    return hashlib.sha256(payload).hexdigest()
 
 
 parser = argparse.ArgumentParser(
@@ -833,7 +811,7 @@ def main() -> None:
     if command_ramp_s > 0.0:
         if replay is None or applied_riser_height_m != 0.0:
             raise SystemExit("replay.command_ramp_s is only for flat replays (--riser_height_override 0)")
-        from simulation.isaac_lab.g1_stairs.command_runtime import ramp_forward_command
+        from simulation.isaac_lab.g1_stairs.replay_config import ramp_forward_command
         command_term = env.unwrapped.command_manager.get_term("base_velocity")
 
         def ramp():

@@ -23,8 +23,7 @@ class ArchiveBoundaryTest(unittest.TestCase):
         names = sorted(path.name for path in config_dir.glob("*.yaml"))
 
         # Only the planned-footstep method and its shared base are active.
-        # Configs of earlier approaches live in git history; the few that
-        # tests still use are fixtures under tests/fixtures/configs.
+        # Configs of earlier approaches live in git history.
         self.assertIn("nominal_stairs_base.yaml", names)
         self.assertIn("footstep_stair_clock_resume.yaml", names)
         self.assertEqual(

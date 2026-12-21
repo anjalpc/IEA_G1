@@ -1,6 +1,6 @@
 import unittest
 import torch
-from simulation.isaac_lab.g1_stairs.footstep_runtime import FootstepRuntime, evaluate_footstep_sequence
+from simulation.isaac_lab.g1_stairs.footstep_runtime import FootstepRuntime
 
 class FootstepRuntimeTests(unittest.TestCase):
     def setUp(self):
@@ -99,74 +99,6 @@ class FootstepRuntimeTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
-
-
-class SequenceContractTests(unittest.TestCase):
-    def event(self, index, foot, **overrides):
-        event = dict(
-            target_index=index,
-            foot=foot,
-            placement_valid=True,
-            support_valid=True,
-            slip_valid=True,
-            clearance_valid=True,
-        )
-        event.update(overrides)
-        return event
-
-    def evaluate(self, landings, **kwargs):
-        return evaluate_footstep_sequence(
-            required_feet=[0, 1, 0],
-            landings=landings,
-            **kwargs,
-        )
-
-    def test_complete_sequence_and_destination(self):
-        result = self.evaluate(
-            [self.event(0, 0), self.event(1, 1), self.event(2, 0)],
-            destination_verified=True,
-        )
-        self.assertEqual(result["outcome"], "SUCCESS")
-        self.assertEqual(result["verified_landings"], 3)
-
-    def test_missing_destination_is_not_success(self):
-        result = self.evaluate(
-            [self.event(0, 0), self.event(1, 1), self.event(2, 0)]
-        )
-        self.assertEqual(result["outcome"], "NOT_VERIFIED")
-
-    def test_wrong_foot_fails(self):
-        result = self.evaluate([self.event(0, 1)])
-        self.assertEqual(result["failure_reason"], "wrong_foot")
-
-    def test_wrong_order_fails(self):
-        result = self.evaluate([self.event(1, 0)])
-        self.assertEqual(result["failure_reason"], "wrong_target_order")
-
-    def test_invalid_support_fails(self):
-        result = self.evaluate([
-            self.event(0, 0, support_valid=False)
-        ])
-        self.assertEqual(result["failure_reason"], "support_valid")
-
-    def test_missing_support_is_not_verified(self):
-        result = self.evaluate([
-            self.event(0, 0, support_valid=None)
-        ])
-        self.assertEqual(result["outcome"], "NOT_VERIFIED")
-
-    def test_explicit_fall_fails(self):
-        result = self.evaluate(
-            [], terminal_failure="fall"
-        )
-        self.assertEqual(result["outcome"], "FAILURE")
-        self.assertEqual(result["failure_reason"], "fall")
-
-    def test_incomplete_sequence_is_not_success(self):
-        result = self.evaluate(
-            [self.event(0, 0)], destination_verified=True
-        )
-        self.assertEqual(result["outcome"], "NOT_VERIFIED")
 
 
 class PerEnvironmentToleranceTests(unittest.TestCase):

@@ -168,30 +168,22 @@ if __name__ == "__main__":
 
 
 class BalanceResidualConfigTests(unittest.TestCase):
-    def test_v01_config_resolves_teacher_and_zero_residual_actor(self):
+    def test_footstep_configs_enable_the_residual_on_body_joints(self):
         from simulation.isaac_lab.g1_stairs.scripts.training.prepare_experiment import (
             REPO_ROOT,
             resolve_config,
         )
 
-        resolved, _ = resolve_config(
-            REPO_ROOT
-            / "simulation/isaac_lab/g1_stairs/tests/fixtures/configs/g1_stair_v10.yaml"
-        )
-        self.assertEqual(
-            resolved["policy_initialization"]["type"],
-            "zero_residual_actor",
-        )
-        cfg = resolved["balance_residual_control"]
-        self.assertTrue(cfg["enabled"])
-        self.assertTrue(cfg["teacher_checkpoint"].endswith("model_1500.pt"))
-        self.assertEqual(set(cfg["scale_by_joint"]), set(BODY_JOINTS))
-        self.assertEqual(resolved["terrain"]["riser_height_m"], 0.06)
-        self.assertEqual(resolved["terrain"]["step_count"], 1)
-        self.assertEqual(
-            resolved["observations"]["proprioception_history_steps"],
-            1,
-        )
+        configs = sorted((REPO_ROOT / "experiments/g1_stairs/configs").glob("footstep_*.yaml"))
+        self.assertTrue(configs)
+        for path in configs:
+            resolved, _ = resolve_config(path)
+            cfg = resolved.get("balance_residual_control") or {}
+            if not cfg.get("enabled", False):
+                continue
+            self.assertEqual(set(cfg["scale_by_joint"]), set(BODY_JOINTS), msg=path.name)
+            self.assertTrue(cfg["teacher_onnx"].endswith("policy.onnx"), msg=path.name)
+            self.assertEqual(cfg["teacher_observation_dim"], 480, msg=path.name)
 
 
 class UnitreeOnnxTeacherTests(unittest.TestCase):
@@ -297,18 +289,6 @@ def test_gated_residual_off_on_flat_tiles_and_after_the_climb(monkeypatch):
     torch.testing.assert_close(out[:, 0], torch.tensor([0.0, 2.0, 2.0 * 0.975]))
 
 
-def test_ramp_forward_command():
-    import pytest
-    from simulation.isaac_lab.g1_stairs.command_runtime import ramp_forward_command
-
-    cmd = torch.full((3, 3), 9.0)
-    ramp_forward_command(cmd, 1.0, torch.tensor([0.0, 0.5, 2.0]), 1.0)
-    torch.testing.assert_close(cmd[:, 0], torch.tensor([0.0, 0.5, 1.0]))
-    assert bool((cmd[:, 1:] == 9.0).all())
-    with pytest.raises(ValueError):
-        ramp_forward_command(cmd, 1.0, torch.zeros(3), 0.0)
-
-
 def test_start_raw_mask_first_seconds_of_a_move():
     import pytest
     from simulation.isaac_lab.g1_stairs.balance_residual import start_raw_mask
@@ -381,14 +361,6 @@ def test_walk_in_gate_rejects_bad_fades():
     z = torch.zeros(1, dtype=torch.bool)
     with pytest.raises(ValueError):
         residual_gate_walk_in_weight(torch.zeros(1), z, z, 0.02, 0.0, 0.8)
-
-
-def test_ramp_forward_command_with_stop():
-    from simulation.isaac_lab.g1_stairs.command_runtime import ramp_forward_command
-    cmd = torch.zeros(4, 3)
-    t = torch.tensor([0.5, 2.0, 4.25, 5.0])
-    ramp_forward_command(cmd, 0.4, t, 1.0, stop_s=4.0, stop_ramp_s=0.5)
-    torch.testing.assert_close(cmd[:, 0], torch.tensor([0.2, 0.4, 0.2, 0.0]))
 
 
 def test_start_step_done_needs_a_real_lift_and_landing():

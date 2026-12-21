@@ -13,9 +13,6 @@ from simulation.isaac_lab.g1_stairs.geometry import (
     effective_platform_length,
     nominal_staircase,
 )
-from simulation.isaac_lab.g1_stairs.scripts.training.prepare_experiment import (
-    resolve_config,
-)
 
 
 class StaircaseGeometryTest(unittest.TestCase):
@@ -38,25 +35,6 @@ class StaircaseGeometryTest(unittest.TestCase):
             NOMINAL_RISER_HEIGHT_M,
         )
         self.assertEqual(terrain["planned_curriculum_riser_height_m"], [0.05, 0.20])
-
-    def test_specialist_smoke_resolves_single_step_geometry(self):
-        root = Path(__file__).resolve().parents[4]
-        resolved, sources = resolve_config(
-            root / "simulation/isaac_lab/g1_stairs/tests/fixtures/configs/specialist_smoke.yaml"
-        )
-        self.assertEqual(
-            sources,
-            [
-                "experiments/g1_stairs/configs/nominal_stairs_base.yaml",
-                "simulation/isaac_lab/g1_stairs/tests/fixtures/configs/specialist_base.yaml",
-                "simulation/isaac_lab/g1_stairs/tests/fixtures/configs/specialist_smoke.yaml",
-            ],
-        )
-        self.assertTrue(resolved["specialist_stair"]["enabled"])
-        self.assertEqual(resolved["terrain"]["step_count"], 1)
-        self.assertAlmostEqual(resolved["terrain"]["riser_height_m"], 0.06)
-        self.assertAlmostEqual(resolved["terrain"]["tread_depth_m"], 0.25)
-        self.assertEqual(resolved["policy_initialization"]["type"], "random")
 
     def test_three_treads_then_continuous_platform(self):
         stairs = nominal_staircase()

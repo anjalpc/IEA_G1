@@ -7,21 +7,6 @@ These are diagnostic raw scores, NOT registered reward terms or calibrated weigh
 import torch
 
 
-def footstep_target_score(sole_xyz, targets, feet, valid, acquired, *, sigma_m=0.25):
-    """[N] positive ONLY for externally qualified acquisition of assigned foot."""
-    n = sole_xyz.shape[0]
-    if sole_xyz.shape != (n, 2, 3) or targets.shape != (n, 2, 4):
-        raise ValueError("invalid footstep geometry")
-    if feet.shape != (n, 2) or valid.shape != (n, 2) or acquired.shape != (n,):
-        raise ValueError("invalid target state")
-    if sigma_m <= 0:
-        raise ValueError("sigma_m must be positive")
-    idx = feet[:, 0].long()
-    assigned = sole_xyz[torch.arange(n,device=sole_xyz.device),idx]
-    error = torch.linalg.vector_norm(assigned-targets[:,0,:3],dim=-1)
-    return torch.exp(-error/sigma_m) * (acquired & valid[:,0]).to(error.dtype)
-
-
 def clock_contact_scores(force_z, sole_xyz, sole_vel_xyz, targets, feet, valid,
                          swing, stance, *, threshold_n=30.0, speed_scale=0.3):
     """Signed periodic GRF and foot-speed scores for BOTH legs.
@@ -70,15 +55,6 @@ REQUIRED_NEW_FAMILIES = (
     "body_orientation_height",
     "upper_body_alignment",
 )
-
-def assert_paper_only_rewards(active_names):
-    """Fail closed if any active reward has not been explicitly redesigned."""
-    active = tuple(active_names)
-    unexpected = sorted(set(active) - set(REQUIRED_NEW_FAMILIES))
-    if unexpected:
-        raise RuntimeError("Legacy or unreviewed reward terms enabled: "+", ".join(unexpected))
-    return True
-
 
 def _per_event(env, value):
     """Cancel the reward manager's dt so weight == reward per event/metre unit.

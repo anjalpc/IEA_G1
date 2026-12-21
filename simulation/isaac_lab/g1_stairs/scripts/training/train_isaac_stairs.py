@@ -52,10 +52,6 @@ def main() -> None:
         MetricsOnPolicyRunnerMixin,
     )
 
-    from simulation.isaac_lab.g1_stairs.deployment_export import (
-        export_deploy_cfg_compatible,
-    )
-
     from simulation.isaac_lab.g1_stairs.policy_initialization import (
         initialize_actor_from_rsl_rl_checkpoint,
         initialize_actor_from_unitree_onnx,
@@ -106,262 +102,112 @@ def main() -> None:
         )
 
     terrain_cfg = resolved_config.get("terrain", {})
-    if "riser_heights_m" in terrain_cfg:
-        values = terrain_cfg["riser_heights_m"]
+    if "riser_heights_m" not in terrain_cfg:
+        raise ValueError("terrain.riser_heights_m is required")
+    values = terrain_cfg["riser_heights_m"]
 
-        if (
-            not isinstance(values, (list, tuple))
-            or len(values) < 1
-        ):
-            raise ValueError(
-                "terrain.riser_heights_m must contain at least one height"
-            )
-
-        riser_heights_m = tuple(float(value) for value in values)
-        if any(
-            value < 0.0 or value > 0.20
-            for value in riser_heights_m
-        ):
-            raise ValueError(
-                "terrain.riser_heights_m values must be in [0.0, 0.20]"
-            )
-
-        if any(
-            right <= left
-            for left, right in zip(
-                riser_heights_m,
-                riser_heights_m[1:],
-            )
-        ):
-            raise ValueError(
-                "terrain.riser_heights_m must be strictly increasing"
-            )
-
-        terrain_generator = (
-            env_cfg.scene.terrain.terrain_generator
-        )
-        stair_cfg = (
-            terrain_generator
-            .sub_terrains["three_step_ascent"]
+    if (
+        not isinstance(values, (list, tuple))
+        or len(values) < 1
+    ):
+        raise ValueError(
+            "terrain.riser_heights_m must contain at least one height"
         )
 
-        terrain_generator.num_rows = len(riser_heights_m)
-        stair_cfg.riser_heights = riser_heights_m
-        stair_cfg.difficulty_bins = len(riser_heights_m)
-
-        curriculum_cfg = terrain_cfg.get("curriculum", {})
-        if curriculum_cfg is None:
-            curriculum_cfg = {}
-        if not isinstance(curriculum_cfg, dict):
-            raise ValueError("terrain.curriculum must be a mapping")
-
-        curriculum_enabled = bool(
-            curriculum_cfg.get("enabled", False)
+    riser_heights_m = tuple(float(value) for value in values)
+    if any(
+        value < 0.0 or value > 0.20
+        for value in riser_heights_m
+    ):
+        raise ValueError(
+            "terrain.riser_heights_m values must be in [0.0, 0.20]"
         )
-        if curriculum_cfg.get("type", "clean_climb") != "clean_climb":
-            raise ValueError("terrain.curriculum.type must be clean_climb")
-        clean_climb = curriculum_cfg.get("type") == "clean_climb"
-        if clean_climb and not curriculum_enabled:
-            raise ValueError(
-                "terrain.curriculum.type clean_climb needs enabled: true"
-            )
-        if clean_climb:
-            # Patch 57: per-env clean-climb curriculum with fixed role shares
-            # (terrain_curriculum.clean_climb_levels). The clean-climb events
-            # come from the rolling gait clock.
-            if not (resolved_config.get("footstep_clock") or {}).get(
-                "enabled", False
-            ):
-                raise ValueError(
-                    "terrain.curriculum.type clean_climb needs footstep_clock"
-                )
-            from isaaclab.managers import CurriculumTermCfg
-            from simulation.isaac_lab.g1_stairs import (
-                terrain_curriculum,
-            )
 
-            clean_params = terrain_curriculum.validate_clean_climb_cfg(
-                curriculum_cfg, riser_heights_m
-            )
-            terrain_generator.curriculum = True
-            # Levels are set by the term at the first reset.
-            env_cfg.scene.terrain.max_init_terrain_level = 0
-            env_cfg.curriculum.terrain_levels = CurriculumTermCfg(
-                func=terrain_curriculum.clean_climb_levels,
-                params=clean_params,
-            )
-        elif curriculum_enabled:
-            if len(riser_heights_m) < 2:
-                raise ValueError(
-                    "terrain curriculum requires at least two riser heights"
-                )
-            terrain_generator.curriculum = True
-
-            initial_max_level = int(
-                curriculum_cfg.get("initial_max_level", 1)
-            )
-            if not 0 <= initial_max_level < len(riser_heights_m):
-                raise ValueError(
-                    "terrain.curriculum.initial_max_level must index "
-                    "terrain.riser_heights_m"
-                )
-            env_cfg.scene.terrain.max_init_terrain_level = (
-                initial_max_level
-            )
-
-            from isaaclab.managers import CurriculumTermCfg
-            from simulation.isaac_lab.g1_stairs import (
-                terrain_curriculum,
-            )
-
-            env_cfg.curriculum.terrain_levels = CurriculumTermCfg(
-                func=terrain_curriculum.stair_platform_levels,
-                params={
-                    "platform_margin_m": float(
-                        curriculum_cfg.get(
-                            "platform_margin_m", 0.10
-                        )
-                    ),
-                    "minimum_upright_gravity_z": float(
-                        curriculum_cfg.get(
-                            "minimum_upright_gravity_z", 0.75
-                        )
-                    ),
-                    "minimum_base_clearance_m": float(
-                        curriculum_cfg.get(
-                            "minimum_base_clearance_m", 0.55
-                        )
-                    ),
-                    "require_episode_success": bool(
-                        curriculum_cfg.get(
-                            "require_strict_success_for_promotion", False
-                        )
-                    ),
-                },
-            )
-        else:
-            terrain_generator.curriculum = (
-                len(riser_heights_m) > 1
-            )
-            env_cfg.scene.terrain.max_init_terrain_level = (
-                len(riser_heights_m) - 1
-            )
-
-        print(
-            "[INFO] Exact training riser heights m:",
+    if any(
+        right <= left
+        for left, right in zip(
             riser_heights_m,
-            flush=True,
+            riser_heights_m[1:],
         )
-        if clean_climb:
-            print(
-                "[INFO] Clean-climb curriculum (roles flat/review/frontier "
-                "1/1/2 of 4):",
-                env_cfg.curriculum.terrain_levels.params,
-                flush=True,
-            )
-        elif curriculum_enabled:
-            print(
-                "[INFO] Stair terrain curriculum:",
-                {
-                    "initial_max_level": initial_max_level,
-                    **env_cfg.curriculum.terrain_levels.params,
-                },
-                flush=True,
-            )
-        print(
-            "[INFO] Stair difficulty_bins:",
-            stair_cfg.difficulty_bins,
-            flush=True,
+    ):
+        raise ValueError(
+            "terrain.riser_heights_m must be strictly increasing"
         )
 
-    elif "riser_height_range_m" in terrain_cfg:
-        values = terrain_cfg[
-            "riser_height_range_m"
-        ]
+    terrain_generator = (
+        env_cfg.scene.terrain.terrain_generator
+    )
+    stair_cfg = (
+        terrain_generator
+        .sub_terrains["three_step_ascent"]
+    )
 
-        if (
-            not isinstance(values, (list, tuple))
-            or len(values) != 2
+    terrain_generator.num_rows = len(riser_heights_m)
+    stair_cfg.riser_heights = riser_heights_m
+    stair_cfg.difficulty_bins = len(riser_heights_m)
+
+    curriculum_cfg = terrain_cfg.get("curriculum", {})
+    if curriculum_cfg is None:
+        curriculum_cfg = {}
+    if not isinstance(curriculum_cfg, dict):
+        raise ValueError("terrain.curriculum must be a mapping")
+
+    # The only curriculum is clean_climb; enabled and type go together.
+    clean_climb = bool(curriculum_cfg.get("enabled", False))
+    if clean_climb != (curriculum_cfg.get("type") == "clean_climb"):
+        raise ValueError(
+            "terrain.curriculum needs enabled: true with type: clean_climb"
+        )
+    if clean_climb:
+        # Patch 57: per-env clean-climb curriculum with fixed role shares
+        # (terrain_curriculum.clean_climb_levels). The clean-climb events
+        # come from the rolling gait clock.
+        if not (resolved_config.get("footstep_clock") or {}).get(
+            "enabled", False
         ):
             raise ValueError(
-                "terrain.riser_height_range_m "
-                "must contain [min, max]"
+                "terrain.curriculum.type clean_climb needs footstep_clock"
             )
-
-        riser_min_m = float(values[0])
-        riser_max_m = float(values[1])
-
-        if not (
-            0.0
-            < riser_min_m
-            <= riser_max_m
-            <= 0.20
-        ):
-            raise ValueError(
-                "terrain.riser_height_range_m must satisfy "
-                "0 < min <= max <= 0.20"
-            )
-
-        terrain_generator = (
-            env_cfg.scene.terrain.terrain_generator
+        from isaaclab.managers import CurriculumTermCfg
+        from simulation.isaac_lab.g1_stairs import (
+            terrain_curriculum,
         )
 
-        stair_cfg = (
-            terrain_generator
-            .sub_terrains["three_step_ascent"]
+        clean_params = terrain_curriculum.validate_clean_climb_cfg(
+            curriculum_cfg, riser_heights_m
         )
-
-        stair_cfg.riser_heights = None
-        stair_cfg.riser_height_range = (
-            riser_min_m,
-            riser_max_m,
-        )
-
-        stair_cfg.difficulty_bins = int(
-            terrain_generator.num_rows
-        )
-
         terrain_generator.curriculum = True
-
+        # Levels are set by the term at the first reset.
+        env_cfg.scene.terrain.max_init_terrain_level = 0
+        env_cfg.curriculum.terrain_levels = CurriculumTermCfg(
+            func=terrain_curriculum.clean_climb_levels,
+            params=clean_params,
+        )
+    else:
+        terrain_generator.curriculum = (
+            len(riser_heights_m) > 1
+        )
         env_cfg.scene.terrain.max_init_terrain_level = (
-            terrain_generator.num_rows - 1
+            len(riser_heights_m) - 1
         )
 
+    print(
+        "[INFO] Exact training riser heights m:",
+        riser_heights_m,
+        flush=True,
+    )
+    if clean_climb:
         print(
-            "[INFO] Stair riser_height_range_m:",
-            (riser_min_m, riser_max_m),
+            "[INFO] Clean-climb curriculum (roles flat/review/frontier "
+            "1/1/2 of 4):",
+            env_cfg.curriculum.terrain_levels.params,
             flush=True,
         )
-
-        print(
-            "[INFO] Stair difficulty_bins:",
-            stair_cfg.difficulty_bins,
-            flush=True,
-        )
-
-    elif "riser_height_m" in terrain_cfg:
-        riser_height_m = float(terrain_cfg["riser_height_m"])
-
-        if not 0.0 < riser_height_m <= 0.20:
-            raise ValueError(
-                "terrain.riser_height_m must be in (0.0, 0.20]"
-            )
-
-        stair_cfg = (
-            env_cfg.scene.terrain.terrain_generator
-            .sub_terrains["three_step_ascent"]
-        )
-        stair_cfg.riser_heights = None
-        stair_cfg.riser_height_range = (
-            riser_height_m,
-            riser_height_m,
-        )
-
-        print(
-            "[INFO] Stair riser_height_m:",
-            riser_height_m,
-            flush=True,
-        )
+    print(
+        "[INFO] Stair difficulty_bins:",
+        stair_cfg.difficulty_bins,
+        flush=True,
+    )
 
     if "step_count" in terrain_cfg:
         step_count = int(terrain_cfg["step_count"])
@@ -707,25 +553,11 @@ def main() -> None:
     log_dir = log_dir.resolve()
     print(f"[INFO] Logging experiment in directory: {log_dir}")
 
-    from simulation.isaac_lab.g1_stairs.runtime_snapshot import (
-        apply_near_riser_snapshot_reset_config,
-    )
-    snapshot_reset = apply_near_riser_snapshot_reset_config(
-        env_cfg,
-        resolved_config,
-        project_root=Path.cwd(),
-    )
-    if snapshot_reset["enabled"]:
-        print("[INFO] Near-riser snapshot reset:", snapshot_reset, flush=True)
-
     env = gym.make(args.task, cfg=env_cfg, render_mode=None)
     if isinstance(env.unwrapped, DirectMARLEnv):
         env = multi_agent_to_single_agent(env)
 
-    if (
-        "riser_heights_m" in terrain_cfg
-        or "riser_height_range_m" in terrain_cfg
-    ):
+    if "riser_heights_m" in terrain_cfg:
         from simulation.isaac_lab.g1_stairs.terrain_state import (
             riser_height_per_env,
         )
@@ -957,12 +789,7 @@ def main() -> None:
     params_dir.mkdir(parents=True, exist_ok=True)
     dump_yaml(str(params_dir / "env.yaml"), env_cfg)
     dump_yaml(str(params_dir / "agent.yaml"), agent_cfg)
-    export_deploy_cfg_compatible(
-        env.unwrapped,
-        str(log_dir),
-        resolved_config,
-        unitree_export_deploy_cfg,
-    )
+    unitree_export_deploy_cfg(env.unwrapped, str(log_dir))
     shutil.copy(
         inspect.getfile(env_cfg.__class__),
         params_dir / Path(inspect.getfile(env_cfg.__class__)).name,

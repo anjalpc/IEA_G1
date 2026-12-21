@@ -1,15 +1,12 @@
 """Tests for machine-readable RL metrics."""
 
 import csv
-import json
 from pathlib import Path
 import tempfile
 import unittest
 
 from simulation.isaac_lab.g1_stairs.evaluation.metrics import (
-    summarize_planned_footsteps,
     RunMetricsWriter,
-    wilson_interval,
 )
 from simulation.isaac_lab.g1_stairs.contact_sensor_contract import (
     resolve_available_body_indices,
@@ -22,38 +19,7 @@ from simulation.isaac_lab.g1_stairs.evaluation.isaac_training_metrics import (
 )
 from simulation.isaac_lab.g1_stairs.evaluation.stair_diagnostics import (
     NamedTensorStatsAccumulator,
-    TensorStatsAccumulator,
-    physical_diagnostic_matrix,
 )
-from simulation.isaac_lab.g1_stairs.evaluation.stair_outcomes import (
-    EpisodeResult,
-    Outcome,
-)
-
-
-def result(
-    outcome: Outcome,
-    *,
-    success: bool,
-) -> EpisodeResult:
-    return EpisodeResult(
-        outcome=outcome,
-        success=success,
-        termination_time_s=5.0,
-        primary_reason=outcome.value,
-        secondary_flags=(),
-        metrics={
-            "maximum_x_m": 4.8 if success else 2.2,
-            "maximum_base_height_m": 1.4,
-            "maximum_step_reached": 3 if success else 1,
-            "approach_completed": True,
-            "platform_reached": success,
-            "platform_continuation_m": (
-                2.05 if success else 0.0
-            ),
-            "upright_dwell_s": 1.1 if success else 0.0,
-        },
-    )
 
 
 class MetricsTest(unittest.TestCase):
@@ -158,49 +124,6 @@ class MetricsTest(unittest.TestCase):
             },
         )
 
-    def test_tensor_stats_accumulator_tracks_distribution(self):
-        import torch
-
-        stats = TensorStatsAccumulator()
-
-        stats.update(
-            torch.tensor([-2.0, 0.0, 1.0])
-        )
-        stats.update(
-            torch.tensor([3.0])
-        )
-
-        snapshot = stats.snapshot()
-
-        self.assertEqual(
-            snapshot["sample_count"],
-            4,
-        )
-        self.assertAlmostEqual(
-            snapshot["mean"],
-            0.5,
-        )
-        self.assertAlmostEqual(
-            snapshot["min"],
-            -2.0,
-        )
-        self.assertAlmostEqual(
-            snapshot["max"],
-            3.0,
-        )
-        self.assertAlmostEqual(
-            snapshot["nonzero_fraction"],
-            0.75,
-        )
-        self.assertAlmostEqual(
-            snapshot["positive_fraction"],
-            0.5,
-        )
-        self.assertAlmostEqual(
-            snapshot["negative_fraction"],
-            0.25,
-        )
-
     def test_named_tensor_stats_accumulator_tracks_columns(self):
         import torch
 
@@ -273,216 +196,6 @@ class MetricsTest(unittest.TestCase):
             2.0,
         )
 
-    def test_physical_diagnostic_matrix_keeps_feet_separate(self):
-        import torch
-
-        num_envs = 2
-
-        diagnostics = {
-            "root": torch.tensor(
-                [
-                    [0.1, 0.0, 0.8],
-                    [0.2, 0.0, 0.9],
-                ]
-            ),
-            "foot_x_min": torch.tensor(
-                [
-                    [0.3, 0.4],
-                    [0.5, 0.6],
-                ]
-            ),
-            "foot_x_max": torch.tensor(
-                [
-                    [0.4, 0.5],
-                    [0.6, 0.7],
-                ]
-            ),
-            "sole_bottom_min": torch.zeros(
-                num_envs,
-                2,
-            ),
-            "sole_bottom_max": torch.ones(
-                num_envs,
-                2,
-            ) * 0.01,
-            "foot_normal_z": torch.ones(
-                num_envs,
-                2,
-            ),
-            "vertical_force": torch.tensor(
-                [
-                    [150.0, 75.0],
-                    [300.0, 150.0],
-                ]
-            ),
-            "bodyweight": torch.tensor(
-                [300.0, 300.0]
-            ),
-            "loaded": torch.tensor(
-                [
-                    [True, False],
-                    [True, True],
-                ]
-            ),
-            "slow_translation": torch.ones(
-                num_envs,
-                2,
-                dtype=torch.bool,
-            ),
-            "slow_rotation": torch.ones(
-                num_envs,
-                2,
-                dtype=torch.bool,
-            ),
-            "lateral_contained": torch.ones(
-                num_envs,
-                2,
-                dtype=torch.bool,
-            ),
-            "support_quality": torch.ones(
-                num_envs,
-                2,
-                dtype=torch.bool,
-            ),
-            "lower_geometry": torch.ones(
-                num_envs,
-                2,
-                dtype=torch.bool,
-            ),
-            "upper_geometry": torch.zeros(
-                num_envs,
-                2,
-                dtype=torch.bool,
-            ),
-            "landing_rectangle": torch.ones(
-                num_envs,
-                2,
-                dtype=torch.bool,
-            ),
-            "stable_lower": torch.ones(
-                num_envs,
-                2,
-                dtype=torch.bool,
-            ),
-            "stable_upper": torch.zeros(
-                num_envs,
-                2,
-                dtype=torch.bool,
-            ),
-            "swing_zone": torch.zeros(
-                num_envs,
-                2,
-                dtype=torch.bool,
-            ),
-            "swing_ok": torch.zeros(
-                num_envs,
-                2,
-                dtype=torch.bool,
-            ),
-            "clearance_value": torch.tensor(
-                [
-                    [0.1, 0.2],
-                    [0.3, 0.4],
-                ]
-            ),
-            "distance_to_riser_face": torch.tensor(
-                [
-                    [0.6, 0.5],
-                    [0.4, 0.3],
-                ]
-            ),
-            "contact": torch.ones(
-                num_envs,
-                2,
-                dtype=torch.bool,
-            ),
-            "contact_onset": torch.zeros(
-                num_envs,
-                2,
-                dtype=torch.bool,
-            ),
-            "near_upper": torch.zeros(
-                num_envs,
-                2,
-                dtype=torch.bool,
-            ),
-            "precontact_velocity": torch.zeros(
-                num_envs,
-                2,
-                3,
-            ),
-            "foot_velocity": torch.zeros(
-                num_envs,
-                2,
-                3,
-            ),
-            "foot_angular_velocity": torch.zeros(
-                num_envs,
-                2,
-                3,
-            ),
-            "upright": torch.tensor(
-                [True, True]
-            ),
-            "safe": torch.tensor(
-                [True, False]
-            ),
-            "forbidden": torch.tensor(
-                [False, True]
-            ),
-        }
-
-        names, values = physical_diagnostic_matrix(
-            diagnostics
-        )
-
-        self.assertEqual(
-            values.shape[0],
-            num_envs,
-        )
-
-        self.assertEqual(
-            values.shape[1],
-            len(names),
-        )
-
-        self.assertIn(
-            "left_distance_to_riser_face_m",
-            names,
-        )
-
-        self.assertIn(
-            "right_distance_to_riser_face_m",
-            names,
-        )
-
-        left_force = names.index(
-            "left_vertical_force_bodyweight_fraction"
-        )
-
-        right_force = names.index(
-            "right_vertical_force_bodyweight_fraction"
-        )
-
-        self.assertAlmostEqual(
-            float(values[0, left_force]),
-            0.5,
-        )
-
-        self.assertAlmostEqual(
-            float(values[0, right_force]),
-            0.25,
-        )
-
-        self.assertNotEqual(
-            names.index(
-                "left_foot_x_max_m"
-            ),
-            names.index(
-                "right_foot_x_max_m"
-            ),
-        )
-
     def test_raw_reward_recovery_matches_isaac_step_reward_semantics(self):
         # RewardManager._step_reward stores raw_term * weight, not the
         # dt-scaled contribution. A raw term of 3.0 at weight 2.0 therefore
@@ -531,12 +244,6 @@ class MetricsTest(unittest.TestCase):
         self.assertAlmostEqual(evidence["entry_rate"], 35.0 / 40.0)
         self.assertEqual(score[:3], (2.0, 4.0, 7.0))
         self.assertEqual(current["attempts"], 140.0)
-
-    def test_wilson_interval_contains_observed_rate(self):
-        lower, upper = wilson_interval(95, 100)
-
-        self.assertLess(lower, 0.95)
-        self.assertGreater(upper, 0.95)
 
     def test_training_and_rewards_are_written(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -790,58 +497,6 @@ class MetricsTest(unittest.TestCase):
                 "1",
             )
 
-    def test_episode_summary_uses_independent_outcomes(self):
-        with tempfile.TemporaryDirectory() as directory:
-            writer = RunMetricsWriter(
-                Path(directory),
-                "evaluation_test",
-            )
-
-            writer.record_episode(
-                result(
-                    Outcome.SUCCESS,
-                    success=True,
-                ),
-                checkpoint="model_100.pt",
-                evaluation_seed=1001,
-                episode_index=0,
-            )
-
-            writer.record_episode(
-                result(
-                    Outcome.FALL,
-                    success=False,
-                ),
-                checkpoint="model_100.pt",
-                evaluation_seed=1002,
-                episode_index=1,
-            )
-
-            summary = writer.write_summary()
-
-            self.assertEqual(summary["episode_count"], 2)
-            self.assertEqual(summary["success_count"], 1)
-            self.assertEqual(summary["success_rate"], 0.5)
-            self.assertEqual(
-                summary["outcome_counts"]["fall"],
-                1,
-            )
-            self.assertEqual(
-                summary["outcome_counts"]["success"],
-                1,
-            )
-
-            saved = json.loads(
-                writer.summary_path.read_text(
-                    encoding="utf-8"
-                )
-            )
-
-            self.assertEqual(
-                saved["run_id"],
-                "evaluation_test",
-            )
-
     def test_invalid_reward_does_not_write_partial_snapshot(self):
         with tempfile.TemporaryDirectory() as directory:
             writer = RunMetricsWriter(
@@ -891,65 +546,3 @@ class MetricsTest(unittest.TestCase):
 if __name__ == "__main__":
     unittest.main()
 
-
-class PlannedFootstepSummaryTests(unittest.TestCase):
-    def event(self, index, foot, **changes):
-        evidence = dict(
-            target_index=index,
-            foot=foot,
-            placement_valid=True,
-            support_valid=True,
-            slip_valid=True,
-            clearance_valid=True,
-        )
-        evidence.update(changes)
-        return evidence
-
-    def episode(self, landings, destination=True, failure=None):
-        return dict(
-            required_feet=[0, 1, 0],
-            landings=landings,
-            destination_verified=destination,
-            terminal_failure=failure,
-        )
-
-    def test_success_requires_all_verified_landings(self):
-        episode = self.episode([
-            self.event(0, 0),
-            self.event(1, 1),
-            self.event(2, 0),
-        ])
-        result = summarize_planned_footsteps([episode])
-        self.assertEqual(result["contract"], "planned_footsteps_v1")
-        self.assertEqual(result["successes"], 1)
-        self.assertEqual(result["verified_landings"], 3)
-        self.assertEqual(result["success_rate"], 1.0)
-
-    def test_mixed_outcomes_and_failure_reasons(self):
-        complete = self.episode([
-            self.event(0, 0),
-            self.event(1, 1),
-            self.event(2, 0),
-        ])
-        wrong_foot = self.episode([self.event(0, 1)])
-        missing = self.episode([
-            self.event(0, 0, support_valid=None),
-        ])
-        result = summarize_planned_footsteps([
-            complete, wrong_foot, missing,
-        ])
-        self.assertEqual(result["evaluated_episodes"], 3)
-        self.assertEqual(result["successes"], 1)
-        self.assertEqual(result["failures"], 1)
-        self.assertEqual(result["not_verified"], 1)
-        self.assertEqual(result["failure_reasons"], {"wrong_foot": 1})
-        self.assertAlmostEqual(result["success_rate"], 1/3)
-
-    def test_no_evidence_is_not_zero_success_rate(self):
-        result = summarize_planned_footsteps([])
-        self.assertIsNone(result["success_rate"])
-        self.assertEqual(result["evaluated_episodes"], 0)
-
-    def test_missing_episode_contract_rejected(self):
-        with self.assertRaises(ValueError):
-            summarize_planned_footsteps([{"landings": []}])

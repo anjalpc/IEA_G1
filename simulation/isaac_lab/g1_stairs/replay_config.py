@@ -1,4 +1,4 @@
-"""Apply a run's resolved config to the environment for replays and videos."""
+"""Replay and video setup: apply a run's resolved config, and the forward-command ramp probe."""
 
 from __future__ import annotations
 
@@ -137,3 +137,21 @@ def apply_resolved_replay_agent_config(agent_cfg, resolved: dict) -> None:
         if action_clip <= 0.0:
             raise ValueError("ppo.action_clip must be > 0")
         agent_cfg.clip_actions = action_clip
+
+
+def ramp_forward_command(vel_command_b, target_mps, elapsed_s, ramp_s,
+                         stop_s=None, stop_ramp_s=0.5):
+    """Replay probe: forward command rises linearly from 0 to ``target_mps``
+    over ``ramp_s`` seconds of episode time (a joystick pushed forward, not a
+    step from standstill). With ``stop_s`` (patch 75c) it falls back to 0
+    over ``stop_ramp_s`` from that time (joystick released). Writes
+    vel_command_b[:, 0] in place."""
+    if ramp_s <= 0.0:
+        raise ValueError("command ramp must be > 0 s")
+    scale = (elapsed_s / ramp_s).clamp(0.0, 1.0)
+    if stop_s is not None:
+        if stop_ramp_s <= 0.0:
+            raise ValueError("stop ramp must be > 0 s")
+        scale = scale * (1.0 - ((elapsed_s - stop_s) / stop_ramp_s).clamp(0.0, 1.0))
+    vel_command_b[:, 0] = float(target_mps) * scale
+    return vel_command_b

@@ -85,12 +85,6 @@ def bound_gradient(mean: torch.Tensor, clip, coeff: float, partner=None) -> torc
     return coeff * weight * torch.sign(mean) / rows
 
 
-def bound_loss(mean: torch.Tensor, clip, coeff: float) -> torch.Tensor:
-    """Plain L1 bound loss; its gradient is bound_gradient(partner=None)."""
-    rows = mean.shape[0] if mean.ndim > 1 else 1
-    return coeff * torch.relu(mean.abs() - clip).sum() / rows
-
-
 class PolicyShaping:
     """Wraps ``policy.update_distribution``; keeps simple statistics."""
 

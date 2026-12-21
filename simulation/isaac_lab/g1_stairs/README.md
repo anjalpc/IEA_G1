@@ -14,11 +14,6 @@ stair-climbing policy. Experiment configs live in `experiments/g1_stairs/configs
 Task id: `Unitree-IEA-G1-29dof-Stairs-Footsteps-v0` (flat stages:
 `Unitree-IEA-G1-29dof-Stairs-Flat-Footsteps-v0`).
 
-Some module names (`specialist_rewards`, `reference_tracking`, `geometry_*`)
-come from earlier approaches but are still imported by the active task. They
-are to be renamed or removed in a separate refactor that must keep replays of
-the protected checkpoints identical.
-
 ## Operator entry point
 
 ```bash
@@ -41,4 +36,3 @@ export PYTHONPATH=/workspace/IEA_G1:${PYTHONPATH}
 '
 ```
 
-Configs that only tests use are fixtures in `tests/fixtures/configs/`.

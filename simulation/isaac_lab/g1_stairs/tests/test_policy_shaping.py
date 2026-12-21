@@ -2,7 +2,7 @@ import unittest
 
 import torch
 
-from simulation.isaac_lab.g1_stairs.policy_shaping import PolicyShaping, bound_gradient, bound_loss
+from simulation.isaac_lab.g1_stairs.policy_shaping import PolicyShaping, bound_gradient
 
 try:
     from rsl_rl.modules import ActorCritic
@@ -33,43 +33,6 @@ class PolicyShapingTests(unittest.TestCase):
         self.assertTrue(torch.allclose(policy.action_std, torch.full_like(policy.action_std, 0.1)))
         self.assertTrue(torch.equal(policy.act_inference(obs), mean0))   # deployment path untouched
         self.assertAlmostEqual(float(policy.std.detach()[0]), 0.02, places=6)       # parameter unchanged
-
-    def test_per_output_clip(self):
-        """Patch 64: the bound and the clipped mirror means take one clip per output."""
-        mean = torch.tensor([[2.5, 2.5, -2.5]], requires_grad=True)
-        clip = torch.tensor([2.0, 3.0, 2.0])
-        torch.testing.assert_close(bound_gradient(mean, clip, 0.01), torch.tensor([[0.01, 0.0, -0.01]]))
-        self.assertAlmostEqual(float(bound_loss(mean, clip, 0.01)), 0.01, places=6)
-        policy, obs = self.make(std=0.5, bias=[5.0, 2.5, -4.0])
-        with torch.no_grad():
-            policy.actor[-1].weight.zero_()
-        PolicyShaping(policy, residual_clip=clip, clip_mirror_means=True)
-        with torch.enable_grad():
-            out = policy.act_inference(obs)
-        self.assertEqual(out[0].tolist(), [2.0, 2.5, -2.0])
-
-    def test_bound_gradient_equals_explicit_loss(self):
-        policy, obs = self.make(std=0.5, bias=[5.0, -4.0, 0.0])
-        shaping = PolicyShaping(policy, residual_clip=2.0, bound_coeff=0.01)
-        policy.act(obs)
-        actions = policy.distribution.sample()
-        loss = -policy.get_actions_log_prob(actions).mean()
-        loss.backward()
-        hooked = policy.actor[-1].bias.grad.clone()
-        policy.zero_grad()
-        # same loss with the bound written out explicitly, no shaping
-        policy.update_distribution = shaping._original
-        policy.act(obs)
-        explicit = -policy.get_actions_log_prob(actions).mean() + bound_loss(policy.action_mean, 2.0, 0.01)
-        explicit.backward()
-        self.assertTrue(torch.allclose(hooked, policy.actor[-1].bias.grad, atol=1e-6))
-        # the bound's own part pulls inward: + on the +5 output, - on the -4
-        # one, nothing on the output inside the clip (gradient descent)
-        policy.zero_grad()
-        policy.act(obs)
-        (-policy.get_actions_log_prob(actions).mean()).backward()
-        extra = hooked - policy.actor[-1].bias.grad
-        self.assertTrue(torch.allclose(extra, torch.tensor([0.01, -0.01, 0.0]), atol=1e-6))
 
     def test_no_pull_inside_the_clip(self):
         policy, obs = self.make(std=0.5, bias=[0.5, -0.5, 0.0])

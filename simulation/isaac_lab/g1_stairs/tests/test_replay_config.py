@@ -3,9 +3,12 @@
 import unittest
 from types import SimpleNamespace
 
+import torch
+
 from simulation.isaac_lab.g1_stairs.replay_config import (
     apply_resolved_replay_agent_config,
     extend_course_for_steps,
+    ramp_forward_command,
     resolved_replay_riser_height,
 )
 
@@ -52,6 +55,22 @@ class ExtendCourseForStepsTests(unittest.TestCase):
         gen = SimpleNamespace(size=(5.75, 1.2), sub_terrains={"three_step_ascent": stair})
         self.assertEqual(extend_course_for_steps(gen, stair, 3, 0.25), 0.0)
         self.assertEqual(gen.size, (5.75, 1.2))
+
+
+class RampForwardCommandTests(unittest.TestCase):
+    def test_ramp_writes_only_forward_channel(self):
+        cmd = torch.full((3, 3), 9.0)
+        ramp_forward_command(cmd, 1.0, torch.tensor([0.0, 0.5, 2.0]), 1.0)
+        torch.testing.assert_close(cmd[:, 0], torch.tensor([0.0, 0.5, 1.0]))
+        self.assertTrue(bool((cmd[:, 1:] == 9.0).all()))
+        with self.assertRaises(ValueError):
+            ramp_forward_command(cmd, 1.0, torch.zeros(3), 0.0)
+
+    def test_ramp_with_stop(self):
+        cmd = torch.zeros(4, 3)
+        t = torch.tensor([0.5, 2.0, 4.25, 5.0])
+        ramp_forward_command(cmd, 0.4, t, 1.0, stop_s=4.0, stop_ramp_s=0.5)
+        torch.testing.assert_close(cmd[:, 0], torch.tensor([0.2, 0.4, 0.2, 0.0]))
 
 
 if __name__ == "__main__":

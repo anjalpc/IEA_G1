@@ -1,11 +1,10 @@
 """Footstep progress hook for the footstep tasks.
 
-Training path (FootstepManagerBasedRLEnv): audit_after_step runs inside
+FootstepManagerBasedRLEnv runs audit_after_step inside
 termination_manager.compute(), i.e. after physics and terminations and
 BEFORE reward computation, resets and observation computation of the same
 Isaac Lab 2.3 step. Rewards and the next observation therefore see the
-updated plan. (The legacy footstep_progress_diagnostic flag, which called
-this after super().step(), is not used by the footstep tasks.)
+updated plan.
 """
 import torch
 
@@ -28,7 +27,7 @@ from .footstep_rewards import stair_ground_height
 from .footstep_tread import (qualified_tread_mask, qualified_flat_mask,
                              tread_placement_quality)
 from .contact_sensor_contract import FOOT_BODY_NAMES
-from .motion_reference import sole_state
+from .sole_geometry import sole_state
 from .terrain_state import riser_height_per_env, stair_cfg
 
 # Stair plan hit: sideways limit of the distance check (patch 60).
@@ -173,12 +172,6 @@ def apply_rolling_clock(env, state, *, centre, targets, feet, valid, resets,
     valid[rolling, 0] = walking[rolling] & ~state.acquired[rolling]
     valid[rolling, 1] = walking[rolling]
     return rolling, walking, schedule, handover
-
-
-def reset_coordinator(env, env_ids):
-    """Called after existing reset events; reset both runtime and clock."""
-    if getattr(env, '_g1_footstep_coordinator', None) is not None:
-        env._g1_footstep_coordinator.reset(env_ids)
 
 
 def audit_after_step(env):

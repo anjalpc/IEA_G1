@@ -13,7 +13,7 @@ class GeometryTrace:
         from simulation.isaac_lab.g1_stairs.terrain_state import (
             stair_cfg, riser_height_per_env,
         )
-        from simulation.isaac_lab.g1_stairs.motion_reference import sole_state
+        from simulation.isaac_lab.g1_stairs.sole_geometry import sole_state
         self.sole_state = sole_state
         self.env = env
         self.robot = env.scene["robot"]
@@ -94,11 +94,7 @@ class GeometryTrace:
             "joint_vel_rad_s": self.values(data.joint_vel[i]),
             "applied_torque_nm": self.values(data.applied_torque[i]),
             "joint_pos_target_rad": self.values(data.joint_pos_target[i]),
-            "action": self.values(
-                env.action_manager.action[i, :29]
-                if getattr(env.cfg, "gait_phase_enabled", False)
-                else env.action_manager.action[i]
-            ),
+            "action": self.values(env.action_manager.action[i]),
         }
         centre, bounds, surface_velocity = self.sole_state(
             data.body_pos_w[:, self.foot_ids] - env.scene.env_origins[:, None],
@@ -118,27 +114,6 @@ class GeometryTrace:
         history = getattr(self.sensor.data, "net_forces_w_history", None)
         if history is not None:
             row["contact_force_history_w"] = self.values(history[i])
-        motion = getattr(env, "_g1_coordinated_motion", None)
-        if motion is not None and reward is not None:
-            row["coordinated_motion"] = {
-                key: self.values(value[i]) for key, value in motion.trace.items()
-            }
-        if getattr(env.cfg, "gait_phase_enabled", False):
-            gait = env.action_manager.get_term("gait_frequency")
-            clock = gait.observation()[i]
-            row.update({
-                "raw_frequency_action": self.values(gait.raw_actions[i, 0]),
-                "frequency_hz": self.values(gait.processed_actions[i, 0]),
-                "phase": self.values(gait.phase[i]),
-                "sin_phase": self.values(clock[0]),
-                "cos_phase": self.values(clock[1]),
-                "gait_active": self.values(gait.active[i]),
-                "gait_reward_phase": self.values(gait.reward_phase[i]),
-                "gait_reward_active": self.values(gait.reward_active[i]),
-                "phase_swing_contact_loss": self.values(gait.contact_loss[i]),
-                "approach_committed": self.values(gait.approach_committed[i]),
-                "approach_clear_pending": self.values(gait.approach_clear_pending[i]),
-            })
         if reward is not None:
             row.update({
                 "terminated": bool(env.termination_manager.terminated[i].item()),
@@ -148,181 +123,9 @@ class GeometryTrace:
                     self.manager._step_reward[i] * env.step_dt
                 ),
             })
-        acquisition = getattr(env, "_g1_v04_acquisition", None)
-        if acquisition is not None:
-            def trace_value(name):
-                value = getattr(acquisition, name, None)
-                return (
-                    self.values(value[i])
-                    if value is not None
-                    else None
-                )
-
-            row.update({
-                "sample_target_index": trace_value("sample_target_index"),
-                "sample_preferred_foot": trace_value("sample_preferred_foot"),
-                "target_step_after_update": trace_value("target_step"),
-                "preferred_foot_after_update": trace_value("preferred_foot"),
-                "step_over_target": trace_value(
-                    "step_over_trace_target"
-                ),
-                "step_over_preferred_foot": trace_value(
-                    "step_over_trace_preferred"
-                ),
-                "step_over_event_code": trace_value(
-                    "step_over_trace_event_code"
-                ),
-                "preferred_transition_event_code": trace_value(
-                    "preferred_transition_event_code"
-                ),
-                "preferred_transition_active": trace_value(
-                    "preferred_transition_active"
-                ),
-                "preferred_transition_lifted": trace_value(
-                    "preferred_transition_lifted"
-                ),
-                "preferred_transition_new_lift": trace_value(
-                    "preferred_transition_new_lift"
-                ),
-                "clean_step_over_event": trace_value(
-                    "clean_step_over_event"
-                ),
-                "clean_step_over_sequence_failed": trace_value(
-                    "clean_step_over_sequence_failed"
-                ),
-                "sequence_active": trace_value(
-                    "sequence_active"
-                ),
-                "sequence_first_direct": trace_value(
-                    "sequence_first_direct"
-                ),
-                "sequence_failed": trace_value(
-                    "sequence_failed"
-                ),
-                "sequence_clean_paid": trace_value(
-                    "sequence_clean_paid"
-                ),
-                "step_over_lifted": trace_value(
-                    "step_over_trace_lifted"
-                ),
-                "step_over_cleared": trace_value(
-                    "step_over_trace_cleared"
-                ),
-                "step_over_clear_lift": trace_value(
-                    "step_over_trace_clear_lift"
-                ),
-                "step_over_clear_riser": trace_value(
-                    "step_over_trace_clear_riser"
-                ),
-                "step_over_old_contact": trace_value(
-                    "step_over_trace_old_contact"
-                ),
-                "step_over_next_contact": trace_value(
-                    "step_over_trace_next_contact"
-                ),
-                "step_over_consolidation": trace_value(
-                    "step_over_trace_consolidation"
-                ),
-                "step_over_pref_force_n": trace_value(
-                    "step_over_trace_pref_force_n"
-                ),
-                "step_over_pref_rear_x": trace_value(
-                    "step_over_trace_pref_rear_x"
-                ),
-                "step_over_pref_front_x": trace_value(
-                    "step_over_trace_pref_front_x"
-                ),
-                "step_over_pref_bottom_z": trace_value(
-                    "step_over_trace_pref_bottom_z"
-                ),
-                "step_acquired_event": self.values(
-                    acquisition.step_acquired_event[i]
-                ),
-                "acquired_target_index": self.values(
-                    acquisition.acquired_target_index[i]
-                ),
-                "physical_touchdown_event": self.values(
-                    acquisition.physical_touchdown_event[i]
-                ),
-                "riser_face_strike_sample": self.values(
-                    acquisition.riser_face_strike_sample[i]
-                ),
-                "riser_strike_force_x": self.values(
-                    acquisition.riser_strike_force_x[i]
-                ),
-                "crossing_attempt_invalid": self.values(
-                    acquisition.crossing_attempt_invalid[i]
-                ),
-                "clearance_potential": trace_value(
-                    "clearance_potential"
-                ),
-            })
-
-        runtime = getattr(env, "_g1_geometry_episode", None)
-        progress = getattr(runtime, "supported_ascent", None)
-        if progress is not None:
-            row["supported_ascent"] = {
-                "next_step": int(progress.next_step[i].item()),
-                "last_foot": int(progress.last_foot[i].item()),
-                "pending_time_s": self.values(progress.pending_time[i]),
-                "candidate_foot": int(progress.candidate_foot[i].item()),
-                "transfer_blocked": bool(progress.transfer_blocked[i].item()),
-                "transfer_time_s": float(progress.transfer_time[i].item()),
-                "transfer_start_potential": float(
-                    progress.transfer_start_potential[i].item()
-                ),
-                "motion_potential": float(progress.swing_potential[i].item()),
-                "swing_potential": float(progress.swing_potential[i].item()),
-                "swing_progress": float(progress.last_swing_progress[i].item()),
-                "first": bool(progress.first[i].item()),
-                "second": bool(progress.second[i].item()),
-                "third": bool(progress.third[i].item()),
-                "alternating_complete": bool(progress.alternating_complete[i].item()),
-            }
-        row["finish_dwell_s"] = (
-            float(runtime.tracker.dwell[i].item())
-            if runtime is not None else None
-        )
-        episode_runtime = getattr(env, "_g1_geometry_episode", None)
-        strict = getattr(episode_runtime, "strict_gait", None)
-        if strict is not None:
-            from simulation.isaac_lab.g1_stairs.motion_reference import riser_contact_masks
-            from simulation.isaac_lab.g1_stairs.terrain_state import riser_height_per_env
-            # Recompute physical masks: strict classification freezes after failure.
-            height = riser_height_per_env(env)
-            strike, bridge = riser_contact_masks(
-                bounds, self.sensor.data.net_forces_w[:, episode_runtime.sensor_feet],
-                first_riser=strict.first, tread=strict.tread, steps=strict.steps,
-                riser_height=height, active=height > 0,
-                support_force_n=strict.SUPPORT_FORCE_N,
-            )
-            acquisition = getattr(env, "_g1_v04_acquisition", None)
-            external = getattr(acquisition, "step_over_contract_violation", None)
-            row["training_recovery"] = {
-                "duration_s": episode_runtime.contract.training_recovery_s,
-                "failure_latched": bool(episode_runtime.strict_failure_latched[i].item()),
-                "elapsed_s": float(episode_runtime.recovery_elapsed_s[i].item()),
-                "live_strike": bool(strike[i].item()),
-                "live_bridge": bool(bridge[i].item()),
-                "external_violation": bool(external[i].item()) if external is not None else False,
-                "episode_reason": int(episode_runtime.tracker.reason[i].item()),
-            }
-            row["strict_stair_gait"] = {
-                "acquisitions": int(strict.count[i].item()),
-                "last_foot": int(strict.last_foot[i].item()),
-                "failed": bool(strict.failed[i].item()),
-                "reason": int(strict.reason[i].item()),
-                "pending_foot": int(strict.pending[i].item()),
-                "support_dwell_s": float(strict.dwell[i].item()),
-            }
-
-            decision = getattr(strict, "trace", None)
-            if decision:
-                row["strict_landing_decision"] = {
-                    key: self.values(value[i])
-                    for key, value in decision.items()
-                }
-
+        # Kept for trace-format compatibility: the footstep tasks have no
+        # finish-dwell tracker, so this is always null.
+        row["finish_dwell_s"] = None
 
         coordinator = getattr(env, "_g1_footstep_coordinator", None)
         if coordinator is not None:
