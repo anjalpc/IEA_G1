@@ -456,7 +456,7 @@ def main() -> None:
                 "--riser_height_override"
             )
 
-        from simulation.isaac_lab.g1_stairs.evaluation.step_up_checkpoint_validation import (
+        from simulation.isaac_lab.g1_stairs.replay_config import (
             apply_resolved_replay_config,
             apply_resolved_replay_agent_config,
         )
@@ -476,8 +476,7 @@ def main() -> None:
                     "--riser_height_override must be in [0.0, 0.20]"
                 )
 
-            # Match evaluate_geometry_batch.py fixed-height semantics:
-            # disable discrete/curriculum height selection and force one height.
+            # Disable discrete/curriculum height selection and force one height.
             stairs = terrain_generator.sub_terrains["three_step_ascent"]
             stairs.riser_heights = None
             stairs.riser_height_range = (height, height)
@@ -500,31 +499,6 @@ def main() -> None:
             f"command={replay.forward_velocity_mps}",
             flush=True,
         )
-
-    if resolved_config is not None:
-        from simulation.isaac_lab.g1_stairs.runtime_contract import (
-            reject_archived_pre_specialist_runtime,
-        )
-
-        reject_archived_pre_specialist_runtime(resolved_config)
-
-        # Reconstruct reference-conditioned observations and residual
-        # action semantics used by experiments 029+.
-        from simulation.isaac_lab.g1_stairs.reference_tracking_runtime import (
-            apply_reference_tracking_config,
-        )
-
-        reference_tracking_cfg = apply_reference_tracking_config(
-            env_cfg,
-            resolved_config,
-        )
-
-        if reference_tracking_cfg:
-            print(
-                "[INFO] Recording reference tracking:",
-                reference_tracking_cfg,
-                flush=True,
-            )
 
     # Fixed world-coordinate evaluation camera.
     #

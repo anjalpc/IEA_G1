@@ -165,7 +165,7 @@ def test_ramp_scales_push_noise_and_offset_from_full_ranges():
 def test_fixed_scale_applies_to_push_noise_and_offset_in_a_replay():
     dr = validate_domain_cfg({"push": True, "obs_noise": True, "stair_offset_m": [-0.015, 0.015],
                               "fixed_scale": 0.5})
-    dr["ramp_iterations"] = 0                                 # step_up_checkpoint_validation does this
+    dr["ramp_iterations"] = 0                                 # replay_config does this
     env, push, noisy = _ramp_env(dr, 0)
     reset_stair_belief(env, None)
     assert env._g1_dr_scale == 0.5

@@ -13,7 +13,6 @@ import isaaclab.sim as sim_utils
 import isaaclab.terrains as terrain_gen
 from isaaclab.managers import EventTermCfg as EventTerm
 from isaaclab.managers import ObservationTermCfg as ObsTerm
-from isaaclab.managers import ObservationGroupCfg as ObsGroup
 from isaaclab.managers import RewardTermCfg as RewTerm
 from isaaclab.managers import SceneEntityCfg
 from isaaclab.scene import InteractiveSceneCfg
@@ -30,7 +29,6 @@ from .isaac_terrain import ThreeStepStairsCfg
 from .robot_cfg import G1_STAIRS_ROBOT_CFG
 from . import footstep_rewards
 from . import terrain_observations
-from . import footstep_live
 
 
 _UPSTREAM = importlib.import_module(
@@ -127,10 +125,6 @@ class StairObservationsCfg(_UPSTREAM.ObservationsCfg):
             func=terrain_observations.stair_geometry,
             params={
                 "asset_cfg": SceneEntityCfg("robot"),
-                "foot_cfg": SceneEntityCfg(
-                    "robot",
-                    body_names=["left_ankle_roll_link", "right_ankle_roll_link"],
-                ),
             },
             clip=(-1.0, 1.0),
             history_length=1,
@@ -181,10 +175,6 @@ class StairObservationsCfg(_UPSTREAM.ObservationsCfg):
             func=terrain_observations.stair_geometry,
             params={
                 "asset_cfg": SceneEntityCfg("robot"),
-                "foot_cfg": SceneEntityCfg(
-                    "robot",
-                    body_names=["left_ankle_roll_link", "right_ankle_roll_link"],
-                ),
             },
             clip=(-1.0, 1.0),
             history_length=1,
