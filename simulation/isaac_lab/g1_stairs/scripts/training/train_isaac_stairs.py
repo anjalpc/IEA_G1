@@ -778,11 +778,7 @@ def main() -> None:
     print("[INFO] PPO action mean bound coeff:", bound_coeff, "paired:", bound_paired, "std floor:", std_floor,
           "mirror loss clipped:", mirror_clipped, "symmetric actor:", symmetric_actor, flush=True)
 
-    runner.configure_metrics(
-        Path(metrics_dir_value),
-        run_id,
-        checkpointing=checkpointing_cfg,
-    )
+    runner.configure_metrics(Path(metrics_dir_value), run_id)
     runner.add_git_repo_to_log(__file__)
 
     params_dir = log_dir / "params"

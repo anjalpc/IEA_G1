@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import math
 import statistics
 from pathlib import Path
@@ -78,54 +77,7 @@ STAIR_DIAGNOSTIC_NAMES = (
     "root_height_m",
     "upright_gravity_z",
     "native_failure_termination",
-    "motion_phase_index",
-    "motion_phase_progress",
-    "motion_phase_is_0",
-    "motion_phase_is_1",
-    "motion_phase_is_2",
-    "motion_phase_is_3",
-    "motion_phase_is_4",
-    "motion_phase_is_complete",
-    "phase0_support_quality",
-    "phase0_swing_unload_score",
-    "phase0_pelvis_score",
-    "phase0_ground_score",
-    "phase0_bottleneck_score",
-    "swing_foot_center_x_m",
-    "swing_foot_center_y_m",
-    "support_foot_center_x_m",
-    "support_foot_center_y_m",
-    "swing_target_x_m",
-    "swing_target_z_m",
-    "swing_target_x_error_m",
-    "swing_target_z_error_m",
-    "swing_lateral_error_m",
-    "swing_lateral_abs_error_m",
-    "support_anchor_error_m",
-    "support_lock_anchor_error_m",
-    "support_lock_planar_speed_mps",
-    "support_lock_gate",
-    "swing_foot_speed_mps",
-    "swing_lower_floor_recontact",
-    "root_to_support_foot_y_m",
-    "root_to_support_foot_x_m",
-    "body_advance_target_x_m",
-    "body_advance_progress",
-    "body_advance_gate",
-    "swing_foot_force_share",
-    "support_foot_force_share",
     "both_feet_airborne",
-    "swing_overheight_m",
-    "support_foot_lift_m",
-    "swing_backward_error_m",
-    "swing_forward_overshoot_m",
-    "swing_foot_vertical_speed_mps",
-    "swing_foot_roll_rad",
-    "swing_foot_pitch_rad",
-    "swing_foot_yaw_rad",
-    "support_foot_roll_rad",
-    "support_foot_pitch_rad",
-    "support_foot_yaw_rad",
 )
 
 
@@ -147,10 +99,6 @@ POSTURE_BASE_DIAGNOSTIC_NAMES = (
     "posture_legs_action_rms",
     "posture_arms_action_rms",
     "posture_waist_action_rms",
-    "a6_posture_cost_raw",
-    "a6_phase_scale",
-    "a6_platform_progress",
-    "a6_finish_gate",
 )
 
 
@@ -261,41 +209,6 @@ def recover_raw_reward_step(weighted_rate, dt: float, weight: float):
     return weighted_rate / weight
 
 
-TRANSITION_DIAGNOSTIC_NAMES = (
-    "preferred_transition_active_fraction",
-    "preferred_transition_lifted_fraction",
-    "preferred_transition_new_lift_fraction",
-
-    "preferred_transition_direct_fraction",
-    "preferred_transition_replant_fraction",
-    "preferred_transition_wrong_fraction",
-    "preferred_transition_unresolved_fraction",
-    "preferred_transition_ambiguous_fraction",
-
-    "sequence_active_fraction",
-    "sequence_first_direct_fraction",
-    "sequence_failed_fraction",
-    "sequence_clean_paid_fraction",
-    "clean_step_over_event_fraction",
-
-    "sequence_phi",
-    "sequence_potential_shaping_event",
-    "clean_step_over_reward_event",
-
-    "rear_progress_relative_m",
-    "rear_progress_absolute_fraction",
-    "rear_progress_baseline_fraction",
-    "rear_progress_local_fraction",
-    "rear_progress_eligible_fraction",
-    "rear_progress_phi",
-    "rear_progress_potential_shaping_event",
-
-    "rear_progress_shaping_nonzero_fraction",
-    "rear_progress_shaping_positive_fraction",
-    "rear_progress_shaping_negative_fraction",
-)
-
-
 class InstrumentedRslRlVecEnvWrapper:
     """Proxy an RSL-RL wrapper while accumulating rollout diagnostics."""
 
@@ -369,18 +282,11 @@ class InstrumentedRslRlVecEnvWrapper:
         self._posture_distribution = NamedTensorStatsAccumulator(
             POSTURE_DIAGNOSTIC_NAMES
         )
-        self._transition_distribution = NamedTensorStatsAccumulator(
-            TRANSITION_DIAGNOSTIC_NAMES
-        )
 
     def step(self, actions):
         import torch
 
         result = self._wrapped.step(actions)
-        if getattr(self.unwrapped.cfg, "gait_phase_enabled", False):
-            if actions.shape[-1] != 30:
-                raise RuntimeError("C3 metrics expected 30 policy actions")
-            actions = actions[:, :len(BODY_JOINTS)]
 
         executed_actions = getattr(
             self._wrapped,
@@ -507,155 +413,6 @@ class InstrumentedRslRlVecEnvWrapper:
 
             self._reward_distribution.update(
                 values
-            )
-
-        # B7/B8 transition diagnostics are captured after RewardManager has
-        # evaluated preferred_transition_milestones for this policy step.
-        transition_runtime = getattr(
-            env,
-            "_g1_v04_acquisition",
-            None,
-        )
-
-        if (
-            transition_runtime is not None
-            and hasattr(
-                transition_runtime,
-                "rear_progress_potential_shaping",
-            )
-        ):
-            required_transition_fields = (
-                "preferred_transition_event_code",
-                "preferred_transition_active",
-                "preferred_transition_lifted",
-                "preferred_transition_new_lift",
-                "sequence_active",
-                "sequence_first_direct",
-                "sequence_failed",
-                "sequence_clean_paid",
-                "clean_step_over_event",
-                "sequence_phi",
-                "sequence_potential_shaping",
-                "clean_step_over_reward",
-                "rear_progress_relative_m",
-                "rear_progress_absolute_fraction",
-                "rear_progress_baseline",
-                "rear_progress_local_fraction",
-                "rear_progress_eligible",
-                "rear_progress_phi",
-                "rear_progress_potential_shaping",
-            )
-
-            missing = [
-                name
-                for name in required_transition_fields
-                if not hasattr(transition_runtime, name)
-            ]
-
-            if missing:
-                raise RuntimeError(
-                    "B8 transition diagnostics are incomplete: "
-                    + ", ".join(missing)
-                )
-
-            shaping = (
-                transition_runtime
-                .rear_progress_potential_shaping
-            )
-            dtype = shaping.dtype
-
-            event_code = (
-                transition_runtime
-                .preferred_transition_event_code
-            )
-
-            transition_values = torch.stack(
-                (
-                    transition_runtime
-                    .preferred_transition_active
-                    .to(dtype=dtype),
-
-                    transition_runtime
-                    .preferred_transition_lifted
-                    .to(dtype=dtype),
-
-                    transition_runtime
-                    .preferred_transition_new_lift
-                    .to(dtype=dtype),
-
-                    (event_code == 1).to(dtype=dtype),
-                    (event_code == 2).to(dtype=dtype),
-                    (event_code == 3).to(dtype=dtype),
-                    (event_code == 4).to(dtype=dtype),
-                    (event_code == 5).to(dtype=dtype),
-
-                    transition_runtime
-                    .sequence_active
-                    .to(dtype=dtype),
-
-                    transition_runtime
-                    .sequence_first_direct
-                    .to(dtype=dtype),
-
-                    transition_runtime
-                    .sequence_failed
-                    .to(dtype=dtype),
-
-                    transition_runtime
-                    .sequence_clean_paid
-                    .to(dtype=dtype),
-
-                    transition_runtime
-                    .clean_step_over_event
-                    .to(dtype=dtype),
-
-                    transition_runtime.sequence_phi.to(
-                        dtype=dtype
-                    ),
-
-                    transition_runtime
-                    .sequence_potential_shaping
-                    .to(dtype=dtype),
-
-                    transition_runtime
-                    .clean_step_over_reward
-                    .to(dtype=dtype),
-
-                    transition_runtime
-                    .rear_progress_relative_m
-                    .to(dtype=dtype),
-
-                    transition_runtime
-                    .rear_progress_absolute_fraction
-                    .to(dtype=dtype),
-
-                    transition_runtime
-                    .rear_progress_baseline
-                    .to(dtype=dtype),
-
-                    transition_runtime
-                    .rear_progress_local_fraction
-                    .to(dtype=dtype),
-
-                    transition_runtime
-                    .rear_progress_eligible
-                    .to(dtype=dtype),
-
-                    transition_runtime
-                    .rear_progress_phi
-                    .to(dtype=dtype),
-
-                    shaping,
-
-                    (shaping != 0.0).to(dtype=dtype),
-                    (shaping > 0.0).to(dtype=dtype),
-                    (shaping < 0.0).to(dtype=dtype),
-                ),
-                dim=1,
-            )
-
-            self._transition_distribution.update(
-                transition_values
             )
 
         if teacher_actions is not None:
@@ -854,21 +611,9 @@ class InstrumentedRslRlVecEnvWrapper:
         )
         rear_x = sole_local[..., 0].amin(dim=2)
         front_x = sole_local[..., 0].amax(dim=2)
-        sole_center = sole_local.mean(dim=2)
         sole_bottom = (
             sole_local[..., 2] - G1_SOLE_SPHERE_RADIUS_M
         ).amin(dim=2)
-        foot_roll = []
-        foot_pitch = []
-        foot_yaw = []
-        for foot_index in range(2):
-            r, p, y = _quat_to_euler_wxyz(foot_quat_w[:, foot_index])
-            foot_roll.append(r)
-            foot_pitch.append(p)
-            foot_yaw.append(y)
-        foot_roll = torch.stack(foot_roll, dim=1)
-        foot_pitch = torch.stack(foot_pitch, dim=1)
-        foot_yaw = torch.stack(foot_yaw, dim=1)
         foot_speed = torch.linalg.vector_norm(foot_vel_w, dim=2)
         horizontal_foot_speed = torch.linalg.vector_norm(
             foot_vel_w[..., :2], dim=2
@@ -895,95 +640,12 @@ class InstrumentedRslRlVecEnvWrapper:
         )
         native_failure = env.reset_terminated.to(dtype=local_x.dtype)
 
-        swing_left = bool(getattr(env, "_g1_stair_swing_left", True))
-        swing_index = 0 if swing_left else 1
-        support_index = 1 - swing_index
-        phase = getattr(env, "_g1_stair_motion_phase", None)
-        if phase is None:
-            phase = torch.zeros_like(local_x)
-        else:
-            phase = phase.to(dtype=local_x.dtype)
-        phase_progress = getattr(env, "_g1_stair_motion_phase_progress", None)
-        if phase_progress is None:
-            phase_progress = torch.zeros_like(local_x)
-        phase0_support_quality = getattr(env, "_g1_stair_phase0_support_quality", None)
-        if phase0_support_quality is None:
-            phase0_support_quality = torch.zeros_like(local_x)
-        phase0_swing_unload_score = getattr(env, "_g1_stair_phase0_swing_unload_score", None)
-        if phase0_swing_unload_score is None:
-            phase0_swing_unload_score = torch.zeros_like(local_x)
-        phase0_pelvis_score = getattr(env, "_g1_stair_phase0_pelvis_score", None)
-        if phase0_pelvis_score is None:
-            phase0_pelvis_score = torch.zeros_like(local_x)
-        phase0_ground_score = getattr(env, "_g1_stair_phase0_ground_score", None)
-        if phase0_ground_score is None:
-            phase0_ground_score = torch.zeros_like(local_x)
-        phase0_bottleneck_score = getattr(env, "_g1_stair_phase0_bottleneck_score", None)
-        if phase0_bottleneck_score is None:
-            phase0_bottleneck_score = torch.zeros_like(local_x)
-        target_x = getattr(env, "_g1_stair_swing_target_x", None)
-        if target_x is None:
-            target_x = torch.full_like(local_x, first_riser + 0.5 * tread_depth)
-        target_z = getattr(env, "_g1_stair_swing_target_z", None)
-        if target_z is None:
-            target_z = riser_height
-        support_anchor_error = getattr(env, "_g1_stair_support_anchor_error", None)
-        if support_anchor_error is None:
-            support_anchor_error = torch.zeros_like(local_x)
-        support_lock_anchor_error = getattr(
-            env, "_g1_stair_support_lock_anchor_error_xy", None
-        )
-        if support_lock_anchor_error is None:
-            support_lock_anchor_error = support_anchor_error
-        support_lock_planar_speed = getattr(
-            env, "_g1_stair_support_lock_planar_speed", None
-        )
-        if support_lock_planar_speed is None:
-            support_lock_planar_speed = horizontal_foot_speed[:, support_index]
-        support_lock_gate = getattr(
-            env, "_g1_stair_support_lock_gate", None
-        )
-        if support_lock_gate is None:
-            support_lock_gate = torch.zeros_like(local_x, dtype=torch.bool)
-        support_lock_gate = support_lock_gate.to(dtype=local_x.dtype)
-        lane_y = getattr(env, "_g1_stair_swing_lane_y", None)
-        if lane_y is None:
-            lane_y = sole_center[:, swing_index, 1]
-        body_advance_target_x = getattr(
-            env, "_g1_stair_body_advance_target_x", None
-        )
-        if body_advance_target_x is None:
-            body_advance_target_x = torch.zeros_like(local_x)
-        body_advance_progress = getattr(
-            env, "_g1_stair_body_advance_progress", None
-        )
-        if body_advance_progress is None:
-            body_advance_progress = torch.zeros_like(local_x)
-        body_advance_gate = getattr(
-            env, "_g1_stair_body_advance_gate", None
-        )
-        if body_advance_gate is None:
-            body_advance_gate = torch.zeros_like(local_x, dtype=torch.bool)
-        body_advance_gate = body_advance_gate.to(dtype=local_x.dtype)
-
-        total_foot_force = vertical_force.sum(dim=1).clamp_min(1.0)
-        swing_force_share = vertical_force[:, swing_index] / total_foot_force
-        support_force_share = vertical_force[:, support_index] / total_foot_force
         both_airborne = (
             (vertical_force[:, 0] < 5.0)
             & (vertical_force[:, 1] < 5.0)
             & (sole_bottom[:, 0] > 0.010)
             & (sole_bottom[:, 1] > 0.010)
         ).to(dtype=local_x.dtype)
-        lower_floor_recontact = (
-            (phase >= 1.0)
-            & (phase <= 3.0)
-            & (sole_bottom[:, swing_index] <= 0.025)
-            & (vertical_force[:, swing_index] >= 5.0)
-        ).to(dtype=local_x.dtype)
-        swing_overheight = (
-            sole_bottom[:, swing_index] - (riser_height + 0.070)
-        ).clamp_min(0.0)
 
         self._stair_distribution.update(
             torch.stack(
@@ -1006,63 +668,7 @@ class InstrumentedRslRlVecEnvWrapper:
                     local_z,
                     -data.projected_gravity_b[:, 2],
                     native_failure,
-                    phase,
-                    phase_progress,
-                    (phase == 0.0).to(dtype=local_x.dtype),
-                    (phase == 1.0).to(dtype=local_x.dtype),
-                    (phase == 2.0).to(dtype=local_x.dtype),
-                    (phase == 3.0).to(dtype=local_x.dtype),
-                    (phase == 4.0).to(dtype=local_x.dtype),
-                    (phase >= 5.0).to(dtype=local_x.dtype),
-                    phase0_support_quality,
-                    phase0_swing_unload_score,
-                    phase0_pelvis_score,
-                    phase0_ground_score,
-                    phase0_bottleneck_score,
-                    sole_center[:, swing_index, 0],
-                    sole_center[:, swing_index, 1],
-                    sole_center[:, support_index, 0],
-                    sole_center[:, support_index, 1],
-                    target_x,
-                    target_z,
-                    target_x - sole_center[:, swing_index, 0],
-                    target_z - sole_bottom[:, swing_index],
-                    sole_center[:, swing_index, 1] - lane_y,
-                    torch.abs(sole_center[:, swing_index, 1] - lane_y),
-                    support_anchor_error,
-                    support_lock_anchor_error,
-                    support_lock_planar_speed,
-                    support_lock_gate,
-                    foot_speed[:, swing_index],
-                    lower_floor_recontact,
-                    local_x.new_tensor(0.0).expand_as(local_x) + (
-                        data.root_pos_w[:, 1]
-                        - foot_pos_w[:, support_index, 1]
-                    ),
-                    local_x.new_tensor(0.0).expand_as(local_x) + (
-                        data.root_pos_w[:, 0]
-                        - foot_pos_w[:, support_index, 0]
-                    ),
-                    body_advance_target_x,
-                    body_advance_progress,
-                    body_advance_gate,
-                    swing_force_share,
-                    support_force_share,
                     both_airborne,
-                    swing_overheight,
-                    sole_bottom[:, support_index].clamp_min(0.0),
-                    (
-                        getattr(env, "_g1_stair_swing_start_x", sole_center[:, swing_index, 0])
-                        - sole_center[:, swing_index, 0]
-                    ).clamp_min(0.0),
-                    (sole_center[:, swing_index, 0] - (target_x + 0.050)).clamp_min(0.0),
-                    foot_vel_w[:, swing_index, 2],
-                    foot_roll[:, swing_index],
-                    foot_pitch[:, swing_index],
-                    foot_yaw[:, swing_index],
-                    foot_roll[:, support_index],
-                    foot_pitch[:, support_index],
-                    foot_yaw[:, support_index],
                 ),
                 dim=1,
             )
@@ -1128,26 +734,6 @@ class InstrumentedRslRlVecEnvWrapper:
                 _rms(executed_actions, ACTION_GROUP_INDICES["legs"]),
                 _rms(executed_actions, ACTION_GROUP_INDICES["arms"]),
                 _rms(executed_actions, ACTION_GROUP_INDICES["waist"]),
-                getattr(
-                    env,
-                    "_g1_a6_posture_cost_raw",
-                    torch.zeros_like(roll),
-                ),
-                getattr(
-                    env,
-                    "_g1_a6_phase_scale",
-                    torch.zeros_like(roll),
-                ),
-                getattr(
-                    env,
-                    "_g1_a6_platform_progress",
-                    torch.zeros_like(roll),
-                ),
-                getattr(
-                    env,
-                    "_g1_a6_finish_gate",
-                    torch.zeros_like(roll),
-                ),
             ),
             dim=1,
         )
@@ -1293,36 +879,6 @@ class InstrumentedRslRlVecEnvWrapper:
                             else 0.0
                         )
 
-        geometry = getattr(env, "_g1_geometry_episode", None)
-        if geometry is not None and hasattr(geometry, "supported_ascent_counts"):
-            names = ("supported_step1", "supported_step2", "supported_step3", "alternating_three_stairs")
-            for level, height in enumerate(geometry.heights):
-                prefix = f"curriculum_h{int(round(float(height) * 100)):02d}cm"
-                for col, name in enumerate(names):
-                    snapshot[f"{prefix}_{name}_episodes"] = int(
-                        geometry.supported_ascent_counts[level, col].item()
-                    )
-        acquisition = getattr(
-            env,
-            "_g1_v04_acquisition",
-            None,
-        )
-        if acquisition is not None:
-            snapshot.update(
-                acquisition.consume_metrics()
-            )
-
-        runtime = getattr(env, "_g1_geometry_episode", None)
-        if runtime is not None:
-            # Preserve X-only diagnostics under explicit names. They are not
-            # stair successes and are not completed-episode denominators.
-            snapshot["x_only_platform_env_fraction"] = snapshot["platform_reached_rate"]
-            snapshot["x_only_step_planes_crossed"] = snapshot["maximum_step_reached_any"]
-            snapshot["platform_reached_rate"] = None
-            snapshot["maximum_step_reached_any"] = None
-            snapshot.update(runtime.metrics())
-            snapshot["success_rate"] = snapshot["verified_stair_success_rate"]
-
         rewards = {}
         manager = self.unwrapped.reward_manager
         for name, raw in self._reward_components.items():
@@ -1381,7 +937,6 @@ class InstrumentedRslRlVecEnvWrapper:
         diagnostic_snapshots = {
             **self._stair_distribution.snapshot(),
             **self._posture_distribution.snapshot(),
-            **self._transition_distribution.snapshot(),
         }
         stair_diagnostics = {
             name: {
@@ -1404,200 +959,11 @@ class InstrumentedRslRlVecEnvWrapper:
         )
 
 
-def geometry_acquisition_checkpoint_score(
-    snapshot: dict,
-    previous_counters: dict[str, float],
-    *,
-    height_cm: int = 4,
-):
-    """Return a lexicographic training-candidate score for stair acquisition.
-
-    Geometry outcome counters are cumulative across the run, so the function
-    converts them to per-iteration deltas before ranking checkpoints.  This is
-    deliberately a training-time candidate score, not independent validation.
-    """
-
-    prefix = f"outcome_h{int(height_cm):02d}cm"
-    key_map = {
-        "attempts": f"{prefix}_attempts",
-        "successes": f"{prefix}_successes",
-        "approach_failures": f"{prefix}_approach_failures",
-    }
-
-    current = {
-        name: float(snapshot.get(key, 0.0) or 0.0)
-        for name, key in key_map.items()
-    }
-    previous = {
-        name: float(previous_counters.get(name, 0.0))
-        for name in key_map
-    }
-    delta = {
-        name: current[name] - previous[name]
-        for name in key_map
-    }
-
-    if any(value < 0.0 for value in delta.values()):
-        raise RuntimeError(
-            "geometry acquisition counters decreased within one run"
-        )
-
-    attempts = delta["attempts"]
-    approach_failures = delta["approach_failures"]
-    if approach_failures > attempts:
-        raise RuntimeError(
-            "geometry approach failures exceed completed attempts"
-        )
-
-    entered = attempts - approach_failures
-    entry_rate = entered / attempts if attempts > 0.0 else 0.0
-
-    evidence = {
-        "attempts_delta": attempts,
-        "successes_delta": delta["successes"],
-        "approach_failures_delta": approach_failures,
-        "entered_stairs_delta": entered,
-        "entry_rate": entry_rate,
-        "supported_touchdowns": float(
-            snapshot.get("v04_supported_touchdowns_total", 0.0) or 0.0
-        ),
-        "insertion_progress_events": float(
-            snapshot.get("v04_insertion_progress_events", 0.0) or 0.0
-        ),
-        "clearance_progress_events": float(
-            snapshot.get("v04_clearance_progress_events", 0.0) or 0.0
-        ),
-    }
-
-    # Task hierarchy: success > supported touchdown > insertion > stair entry
-    # > entry rate > clearance exploration.  PPO return is intentionally absent.
-    score = (
-        evidence["successes_delta"],
-        evidence["supported_touchdowns"],
-        evidence["insertion_progress_events"],
-        evidence["entered_stairs_delta"],
-        evidence["entry_rate"],
-        evidence["clearance_progress_events"],
-    )
-    return score, evidence, current
-
-
 class MetricsOnPolicyRunnerMixin:
     """Persist one structured metrics row after every RSL-RL iteration."""
 
-    def configure_metrics(
-        self,
-        output_directory: Path,
-        run_id: str,
-        checkpointing: dict | None = None,
-    ) -> None:
+    def configure_metrics(self, output_directory: Path, run_id: str) -> None:
         self._metrics_writer = RunMetricsWriter(output_directory, run_id)
-        self._checkpointing_cfg = dict(checkpointing or {})
-        best_cfg = self._checkpointing_cfg.get(
-            "best_training_candidate",
-            {},
-        )
-        if best_cfg is None:
-            best_cfg = {}
-        if not isinstance(best_cfg, dict):
-            raise ValueError(
-                "checkpointing.best_training_candidate must be a mapping"
-            )
-        self._best_training_candidate_cfg = dict(best_cfg)
-        self._best_training_candidate_score = None
-        self._best_training_candidate_previous = {}
-        self._best_training_candidate_last_saved_iteration = None
-        self._best_training_candidate_pointer = (
-            Path(output_directory) / "best_training_candidate.json"
-        )
-        self._best_training_candidate_history = (
-            Path(output_directory) / "best_training_candidate_history.jsonl"
-        )
-
-    def _maybe_save_best_training_candidate(self, snapshot: dict) -> None:
-        cfg = self._best_training_candidate_cfg
-        if not cfg.get("enabled", False):
-            return
-
-        mode = str(cfg.get("mode", "geometry_acquisition"))
-        if mode != "geometry_acquisition":
-            raise ValueError(
-                "unsupported best_training_candidate mode: " + mode
-            )
-
-        interval = int(
-            cfg.get(
-                "evaluate_every_iterations",
-                self._checkpointing_cfg.get("interval_iterations", 1),
-            )
-        )
-        if interval <= 0:
-            raise ValueError(
-                "best_training_candidate.evaluate_every_iterations must be > 0"
-            )
-
-        iteration = int(snapshot["iteration"])
-        score, evidence, current = geometry_acquisition_checkpoint_score(
-            snapshot,
-            self._best_training_candidate_previous,
-            height_cm=int(cfg.get("height_cm", 4)),
-        )
-        self._best_training_candidate_previous = current
-
-        if iteration < int(cfg.get("minimum_iteration", 0)):
-            return
-        if iteration % interval != 0:
-            return
-        if evidence["attempts_delta"] < float(
-            cfg.get("minimum_attempts_per_iteration", 1)
-        ):
-            return
-        if (
-            self._best_training_candidate_score is not None
-            and score <= self._best_training_candidate_score
-        ):
-            return
-
-        log_dir = getattr(self, "log_dir", None)
-        if not log_dir:
-            raise RuntimeError(
-                "best training checkpoint requires runner.log_dir"
-            )
-
-        checkpoint_path = Path(log_dir) / (
-            f"best_training_candidate_it{iteration:04d}.pt"
-        )
-        if checkpoint_path.exists():
-            raise FileExistsError(checkpoint_path)
-
-        self._best_training_candidate_score = score
-        self._best_training_candidate_last_saved_iteration = iteration
-        record = {
-            "selection_type": (
-                "training_metric_candidate_not_independent_validation"
-            ),
-            "mode": mode,
-            "height_cm": int(cfg.get("height_cm", 4)),
-            "iteration": iteration,
-            "checkpoint": str(checkpoint_path),
-            "score": list(score),
-            "evidence": evidence,
-        }
-
-        print(
-            "[BEST_TRAINING_CANDIDATE] "
-            f"iteration={iteration} score={score} path={checkpoint_path}",
-            flush=True,
-        )
-        self.save(str(checkpoint_path))
-        self._best_training_candidate_pointer.write_text(
-            json.dumps(record, indent=2, sort_keys=True) + "\n",
-            encoding="utf-8",
-        )
-        with self._best_training_candidate_history.open(
-            "a", encoding="utf-8"
-        ) as stream:
-            stream.write(json.dumps(record, sort_keys=True) + "\n")
 
     def log(self, locs: dict, width: int = 80, pad: int = 35):
         print("[POST_UPDATE] base_log ENTER", flush=True)
@@ -1682,7 +1048,5 @@ class MetricsOnPolicyRunnerMixin:
             total_simulated_steps=snapshot["total_simulated_steps"],
             counts=stair_episode_counts,
         )
-
-        self._maybe_save_best_training_candidate(snapshot)
 
         print("[POST_UPDATE] metrics_write EXIT", flush=True)

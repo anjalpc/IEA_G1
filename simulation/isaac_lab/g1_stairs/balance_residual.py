@@ -25,113 +25,6 @@ def _sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
-def _extract_actor_state(checkpoint: dict[str, Any]) -> dict[str, torch.Tensor]:
-    state = checkpoint.get("model_state_dict")
-    if not isinstance(state, dict):
-        raise RuntimeError("balance teacher checkpoint is missing model_state_dict")
-
-    actor_state = {
-        key.removeprefix("actor."): value
-        for key, value in state.items()
-        if key.startswith("actor.")
-    }
-    if not actor_state:
-        raise RuntimeError("balance teacher checkpoint contains no actor tensors")
-    return actor_state
-
-
-def _linear_layer_indices(actor_state: dict[str, torch.Tensor]) -> list[int]:
-    indices = []
-    for key in actor_state:
-        if not key.endswith(".weight"):
-            continue
-        prefix = key[: -len(".weight")]
-        try:
-            index = int(prefix)
-        except ValueError:
-            continue
-        weight = actor_state[key]
-        if getattr(weight, "ndim", None) == 2:
-            indices.append(index)
-    indices = sorted(set(indices))
-    if not indices:
-        raise RuntimeError("could not resolve linear layers in balance teacher actor")
-    return indices
-
-
-def load_frozen_rsl_actor(
-    checkpoint_path: str | Path,
-    *,
-    device: str | torch.device,
-) -> tuple[torch.nn.Module, dict[str, Any]]:
-    """Reconstruct and freeze the deterministic actor from an RSL-RL checkpoint."""
-
-    path = Path(checkpoint_path).resolve()
-    if not path.is_file():
-        raise FileNotFoundError(path)
-
-    checkpoint = torch.load(path, map_location="cpu", weights_only=True)
-    if not isinstance(checkpoint, dict):
-        raise RuntimeError("balance teacher checkpoint must contain a mapping")
-
-    actor_state = _extract_actor_state(checkpoint)
-    layer_indices = _linear_layer_indices(actor_state)
-
-    modules: list[torch.nn.Module] = []
-    expected_next_in = None
-    for order, index in enumerate(layer_indices):
-        weight = actor_state[f"{index}.weight"]
-        bias_key = f"{index}.bias"
-        if bias_key not in actor_state:
-            raise RuntimeError(f"balance teacher actor is missing {bias_key}")
-        bias = actor_state[bias_key]
-
-        out_features, in_features = map(int, weight.shape)
-        if tuple(bias.shape) != (out_features,):
-            raise RuntimeError(
-                f"balance teacher {bias_key} shape mismatch: {tuple(bias.shape)}"
-            )
-        if expected_next_in is not None and in_features != expected_next_in:
-            raise RuntimeError(
-                "balance teacher actor layer dimensions are not contiguous: "
-                f"expected input {expected_next_in}, got {in_features}"
-            )
-
-        linear = torch.nn.Linear(in_features, out_features)
-        with torch.no_grad():
-            linear.weight.copy_(weight)
-            linear.bias.copy_(bias)
-        modules.append(linear)
-        expected_next_in = out_features
-
-        if order != len(layer_indices) - 1:
-            modules.append(torch.nn.ELU())
-
-    actor = torch.nn.Sequential(*modules).to(device)
-    actor.eval()
-    actor.requires_grad_(False)
-
-    first_weight = actor_state[f"{layer_indices[0]}.weight"]
-    last_weight = actor_state[f"{layer_indices[-1]}.weight"]
-    obs_dim = int(first_weight.shape[1])
-    action_dim = int(last_weight.shape[0])
-    if action_dim != len(BODY_JOINTS):
-        raise RuntimeError(
-            f"balance teacher action dimension must be {len(BODY_JOINTS)}, got {action_dim}"
-        )
-
-    metadata = {
-        "source": str(path),
-        "source_sha256": _sha256(path),
-        "source_iteration": checkpoint.get("iter"),
-        "observation_dim": obs_dim,
-        "action_dim": action_dim,
-        "linear_layers": layer_indices,
-        "frozen": True,
-    }
-    return actor, metadata
-
-
 def load_frozen_unitree_onnx_teacher(
     onnx_path: str | Path,
     *,
@@ -164,26 +57,19 @@ def load_frozen_unitree_onnx_teacher(
     return actor, metadata
 
 
-def teacher_observation(policy_obs: torch.Tensor, expected_dim: int,
-                        prefix: bool) -> torch.Tensor:
-    """Select the teacher input: exact match, or the leading prefix."""
+def teacher_observation(policy_obs: torch.Tensor, expected_dim: int) -> torch.Tensor:
+    """The teacher reads the leading ``expected_dim`` channels (Unitree's 480-D
+    observation); the stair channels after them are for the residual only."""
     if policy_obs.ndim != 2:
         raise RuntimeError(
             f"policy observations must be rank-2, got {tuple(policy_obs.shape)}"
         )
     width = int(policy_obs.shape[1])
-    if prefix:
-        if width < expected_dim:
-            raise RuntimeError(
-                f"teacher needs a {expected_dim}-channel prefix, runtime={width}"
-            )
-        return policy_obs[:, :expected_dim]
-    if width != expected_dim:
+    if width < expected_dim:
         raise RuntimeError(
-            "balance teacher observation dimension mismatch: "
-            f"teacher={expected_dim}, runtime={width}"
+            f"teacher needs a {expected_dim}-channel prefix, runtime={width}"
         )
-    return policy_obs
+    return policy_obs[:, :expected_dim]
 
 
 class MirrorAveragedTeacher(torch.nn.Module):
@@ -474,8 +360,7 @@ class FrozenBalanceResidualWrapper:
         self,
         wrapped,
         *,
-        teacher_checkpoint: str | Path | None = None,
-        teacher_onnx: str | Path | None = None,
+        teacher_onnx: str | Path,
         teacher_observation_dim: int | None = None,
         scale_by_joint: dict[str, float],
         residual_clip: float | torch.Tensor = 1.0,
@@ -550,29 +435,17 @@ class FrozenBalanceResidualWrapper:
         if residual_gate == "walk_in" and not 0.0 < self._gate_walk_in_m <= 3.0:
             raise ValueError("residual_gate_walk_in_m must be in (0, 3] m")
         self._gate_weight = None
-        if (teacher_checkpoint is None) == (teacher_onnx is None):
-            raise ValueError("set exactly one of teacher_checkpoint or teacher_onnx")
-        if teacher_onnx is not None:
-            self._teacher, self.teacher_metadata = load_frozen_unitree_onnx_teacher(
-                teacher_onnx,
-                device=self.device,
-                observation_dim=int(teacher_observation_dim or 0),
-            )
-            self._teacher_prefix = True
-        else:
-            self._teacher, self.teacher_metadata = load_frozen_rsl_actor(
-                teacher_checkpoint,
-                device=self.device,
-            )
-            self._teacher_prefix = False
+        self._teacher, self.teacher_metadata = load_frozen_unitree_onnx_teacher(
+            teacher_onnx,
+            device=self.device,
+            observation_dim=int(teacher_observation_dim or 0),
+        )
         if teacher_symmetry not in ("off", "average"):
             raise ValueError("teacher_symmetry must be 'off' or 'average'")
         self._raw_teacher = self._teacher
         if self._start_raw_s < 0.0 or (self._start_raw_s > 0.0 and teacher_symmetry != "average"):
             raise ValueError("teacher_start_raw_s needs teacher_symmetry average and must be >= 0")
         if teacher_symmetry == "average":
-            if not self._teacher_prefix:
-                raise ValueError("teacher_symmetry needs the Unitree ONNX teacher (480-D prefix)")
             self._teacher = MirrorAveragedTeacher(self._teacher)
         self.teacher_metadata = {**self.teacher_metadata, "teacher_symmetry": teacher_symmetry}
         self._scale = residual_scale_vector(
@@ -638,7 +511,6 @@ class FrozenBalanceResidualWrapper:
         policy_obs = teacher_observation(
             _policy_observation(self._last_observations),
             int(self.teacher_metadata["observation_dim"]),
-            self._teacher_prefix,
         )
 
         if self._gate in ("stair_tiles", "walk_in", "after_stop"):
@@ -816,15 +688,10 @@ def wrap_balance_residual_from_config(wrapped, resolved_config: dict[str, Any], 
     from .domain_randomization import validate_domain_cfg
     dr = validate_domain_cfg(resolved_config.get("domain_randomization"))
 
-    teacher = cfg.get("teacher_checkpoint")
     teacher_onnx = cfg.get("teacher_onnx")
     scale_by_joint = cfg.get("scale_by_joint")
-    given = [v for v in (teacher, teacher_onnx) if isinstance(v, str) and v.strip()]
-    if len(given) != 1:
-        raise ValueError(
-            "balance_residual_control needs exactly one of "
-            "teacher_checkpoint or teacher_onnx"
-        )
+    if not (isinstance(teacher_onnx, str) and teacher_onnx.strip()):
+        raise ValueError("balance_residual_control needs teacher_onnx")
     if not isinstance(scale_by_joint, dict):
         raise ValueError(
             "balance_residual_control.scale_by_joint must be a mapping"
@@ -832,7 +699,6 @@ def wrap_balance_residual_from_config(wrapped, resolved_config: dict[str, Any], 
 
     return FrozenBalanceResidualWrapper(
         wrapped,
-        teacher_checkpoint=teacher if teacher_onnx is None else None,
         teacher_onnx=teacher_onnx,
         teacher_observation_dim=cfg.get("teacher_observation_dim"),
         scale_by_joint=scale_by_joint,

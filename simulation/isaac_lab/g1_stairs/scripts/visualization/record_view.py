@@ -836,7 +836,7 @@ def main() -> None:
 
     if args.teacher_symmetry == "average":
         from simulation.isaac_lab.g1_stairs.balance_residual import MirrorAveragedTeacher
-        if getattr(env, "_teacher", None) is None or not getattr(env, "_teacher_prefix", False):
+        if getattr(env, "_teacher", None) is None:
             raise SystemExit("--teacher-symmetry needs the frozen Unitree ONNX residual wrapper")
         if env.teacher_metadata.get("teacher_symmetry") != "average":
             env._teacher = MirrorAveragedTeacher(env._teacher)
@@ -864,8 +864,7 @@ def main() -> None:
 
         def teacher_of(o):
             return teacher_net(teacher_observation(
-                o["policy"], int(env.teacher_metadata["observation_dim"]),
-                env._teacher_prefix))
+                o["policy"], int(env.teacher_metadata["observation_dim"])))
 
         def mirrored_obs(o):
             m = o.clone()

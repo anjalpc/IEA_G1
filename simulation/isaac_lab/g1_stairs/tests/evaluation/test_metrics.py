@@ -14,7 +14,6 @@ from simulation.isaac_lab.g1_stairs.contact_sensor_contract import (
 from simulation.isaac_lab.g1_stairs.evaluation.isaac_training_metrics import (
     POSTURE_DIAGNOSTIC_NAMES,
     STAIR_DIAGNOSTIC_NAMES,
-    geometry_acquisition_checkpoint_score,
     recover_raw_reward_step,
 )
 from simulation.isaac_lab.g1_stairs.evaluation.stair_diagnostics import (
@@ -23,6 +22,12 @@ from simulation.isaac_lab.g1_stairs.evaluation.stair_diagnostics import (
 
 
 class MetricsTest(unittest.TestCase):
+
+    def test_stair_diagnostics_are_the_physical_set(self):
+        self.assertEqual(len(STAIR_DIAGNOSTIC_NAMES), 19)
+        self.assertEqual(len(STAIR_DIAGNOSTIC_NAMES), len(set(STAIR_DIAGNOSTIC_NAMES)))
+        for legacy in ("motion_phase", "phase0_", "swing_", "support_lock", "body_advance"):
+            self.assertFalse([n for n in STAIR_DIAGNOSTIC_NAMES if legacy in n], msg=legacy)
 
     def test_posture_diagnostics_cover_arm_default_error_and_action(self):
         expected = {
@@ -40,54 +45,6 @@ class MetricsTest(unittest.TestCase):
         self.assertEqual(
             len(POSTURE_DIAGNOSTIC_NAMES),
             len(set(POSTURE_DIAGNOSTIC_NAMES)),
-        )
-
-    def test_directional_swing_diagnostics_cover_orientation_and_lane_failures(self):
-        expected = {
-            "motion_phase_index",
-            "motion_phase_progress",
-            "motion_phase_is_0",
-            "motion_phase_is_1",
-            "motion_phase_is_2",
-            "motion_phase_is_3",
-            "motion_phase_is_4",
-            "motion_phase_is_complete",
-            "phase0_support_quality",
-            "phase0_swing_unload_score",
-            "phase0_pelvis_score",
-            "phase0_ground_score",
-            "phase0_bottleneck_score",
-            "swing_target_x_m",
-            "swing_target_z_m",
-            "swing_target_x_error_m",
-            "swing_target_z_error_m",
-            "swing_lateral_error_m",
-            "swing_lateral_abs_error_m",
-            "support_anchor_error_m",
-            "support_lock_anchor_error_m",
-            "support_lock_planar_speed_mps",
-            "support_lock_gate",
-            "swing_foot_speed_mps",
-            "swing_lower_floor_recontact",
-            "root_to_support_foot_y_m",
-            "swing_foot_force_share",
-            "support_foot_force_share",
-            "both_feet_airborne",
-            "swing_overheight_m",
-            "support_foot_lift_m",
-            "swing_backward_error_m",
-            "swing_forward_overshoot_m",
-            "swing_foot_vertical_speed_mps",
-            "swing_foot_roll_rad",
-            "swing_foot_pitch_rad",
-            "swing_foot_yaw_rad",
-            "support_foot_roll_rad",
-            "support_foot_pitch_rad",
-            "support_foot_yaw_rad",
-        }
-        self.assertTrue(expected.issubset(set(STAIR_DIAGNOSTIC_NAMES)))
-        self.assertEqual(
-            len(STAIR_DIAGNOSTIC_NAMES), len(set(STAIR_DIAGNOSTIC_NAMES))
         )
 
     def test_forbidden_contact_indices_follow_runtime_sensor_inventory(self):
@@ -220,30 +177,6 @@ class MetricsTest(unittest.TestCase):
         )
 
         self.assertIsNone(raw_step)
-
-    def test_geometry_acquisition_checkpoint_score_uses_iteration_deltas(self):
-        previous = {
-            "attempts": 100.0,
-            "successes": 1.0,
-            "approach_failures": 20.0,
-        }
-        snapshot = {
-            "outcome_h04cm_attempts": 140,
-            "outcome_h04cm_successes": 3,
-            "outcome_h04cm_approach_failures": 25,
-            "v04_supported_touchdowns_total": 4,
-            "v04_insertion_progress_events": 7,
-            "v04_clearance_progress_events": 90,
-        }
-        score, evidence, current = geometry_acquisition_checkpoint_score(
-            snapshot, previous, height_cm=4
-        )
-        self.assertEqual(evidence["attempts_delta"], 40.0)
-        self.assertEqual(evidence["successes_delta"], 2.0)
-        self.assertEqual(evidence["entered_stairs_delta"], 35.0)
-        self.assertAlmostEqual(evidence["entry_rate"], 35.0 / 40.0)
-        self.assertEqual(score[:3], (2.0, 4.0, 7.0))
-        self.assertEqual(current["attempts"], 140.0)
 
     def test_training_and_rewards_are_written(self):
         with tempfile.TemporaryDirectory() as directory:

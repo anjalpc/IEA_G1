@@ -9,7 +9,6 @@ import torch
 from simulation.isaac_lab.g1_stairs.balance_residual import (
     _policy_observation,
     compose_balance_residual_action,
-    load_frozen_rsl_actor,
     residual_clip_vector,
     residual_scale_vector,
 )
@@ -119,35 +118,6 @@ class BalanceResidualTests(unittest.TestCase):
         )
         self.assertEqual(float(executed.max()), 5.0)
 
-    def test_load_frozen_actor_reconstructs_checkpoint_network(self):
-        actor = torch.nn.Sequential(
-            torch.nn.Linear(98, 16),
-            torch.nn.ELU(),
-            torch.nn.Linear(16, 29),
-        )
-        state = {
-            f"actor.{key}": value.detach().clone()
-            for key, value in actor.state_dict().items()
-        }
-        state["critic.0.weight"] = torch.zeros((8, 8))
-
-        with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp) / "model.pt"
-            torch.save({"model_state_dict": state, "iter": 1500}, path)
-            frozen, metadata = load_frozen_rsl_actor(path, device="cpu")
-
-            x = torch.randn((4, 98))
-            with torch.no_grad():
-                expected = actor(x)
-                actual = frozen(x)
-
-            self.assertTrue(torch.allclose(actual, expected, atol=1e-6))
-            self.assertEqual(metadata["observation_dim"], 98)
-            self.assertEqual(metadata["action_dim"], 29)
-            self.assertEqual(metadata["source_iteration"], 1500)
-            self.assertFalse(any(p.requires_grad for p in frozen.parameters()))
-
-
 class MirrorAveragedTeacherTests(unittest.TestCase):
     def test_average_is_equivariant_and_keeps_symmetric_teachers(self):
         from simulation.isaac_lab.g1_stairs import footstep_symmetry as fs
@@ -225,20 +195,17 @@ class UnitreeOnnxTeacherTests(unittest.TestCase):
         obs = torch.randn(3, 688)
         changed = obs.clone()
         changed[:, 480:] = torch.randn(3, 208)   # height scan / footsteps etc.
-        a = teacher(teacher_observation(obs, 480, prefix=True))
-        b = teacher(teacher_observation(changed, 480, prefix=True))
+        a = teacher(teacher_observation(obs, 480))
+        b = teacher(teacher_observation(changed, 480))
         self.assertEqual(tuple(a.shape), (3, len(BODY_JOINTS)))
         self.assertTrue(torch.equal(a, b))
 
-    def test_prefix_and_exact_dimension_checks(self):
+    def test_prefix_dimension_check(self):
         from simulation.isaac_lab.g1_stairs.balance_residual import teacher_observation
 
         with self.assertRaises(RuntimeError):
-            teacher_observation(torch.zeros(2, 400), 480, prefix=True)
-        with self.assertRaises(RuntimeError):
-            teacher_observation(torch.zeros(2, 688), 480, prefix=False)
-        self.assertEqual(tuple(teacher_observation(torch.zeros(2, 480), 480,
-                                                   prefix=False).shape), (2, 480))
+            teacher_observation(torch.zeros(2, 400), 480)
+        self.assertEqual(tuple(teacher_observation(torch.zeros(2, 480), 480).shape), (2, 480))
 
     def test_onnx_teacher_rejects_wrong_observation_dim(self):
         from simulation.isaac_lab.g1_stairs.balance_residual import (
@@ -419,7 +386,7 @@ def test_knee_target_floor_range_is_checked():
     import pytest
     from simulation.isaac_lab.g1_stairs.balance_residual import FrozenBalanceResidualWrapper
     with pytest.raises(ValueError, match="knee_target_floor_rad"):
-        FrozenBalanceResidualWrapper(object(), scale_by_joint={}, knee_target_floor_rad=-0.2)
+        FrozenBalanceResidualWrapper(object(), teacher_onnx="unused.onnx", scale_by_joint={}, knee_target_floor_rad=-0.2)
 
 
 def test_ramped_starts_at_start_and_holds_the_final_value():
@@ -445,18 +412,18 @@ def test_arm_hold_options_are_checked():
     import pytest
     from simulation.isaac_lab.g1_stairs.balance_residual import FrozenBalanceResidualWrapper
     with pytest.raises(ValueError, match="arm_hold_fraction must be"):
-        FrozenBalanceResidualWrapper(object(), scale_by_joint={}, residual_gate="after_stop", arm_hold_fraction=1.5)
+        FrozenBalanceResidualWrapper(object(), teacher_onnx="unused.onnx", scale_by_joint={}, residual_gate="after_stop", arm_hold_fraction=1.5)
     with pytest.raises(ValueError, match="not both"):
-        FrozenBalanceResidualWrapper(object(), scale_by_joint={}, residual_gate="after_stop", arm_hold_fraction=0.5, arm_hold_during_climb=True)
+        FrozenBalanceResidualWrapper(object(), teacher_onnx="unused.onnx", scale_by_joint={}, residual_gate="after_stop", arm_hold_fraction=0.5, arm_hold_during_climb=True)
     with pytest.raises(ValueError, match="arm_hold_ramp_iterations"):
-        FrozenBalanceResidualWrapper(object(), scale_by_joint={}, residual_gate="after_stop", arm_hold_ramp_iterations=100)
+        FrozenBalanceResidualWrapper(object(), teacher_onnx="unused.onnx", scale_by_joint={}, residual_gate="after_stop", arm_hold_ramp_iterations=100)
 
 
 def test_knee_floor_ramp_needs_a_floor():
     import pytest
     from simulation.isaac_lab.g1_stairs.balance_residual import FrozenBalanceResidualWrapper
     with pytest.raises(ValueError, match="knee_floor_ramp_iterations"):
-        FrozenBalanceResidualWrapper(object(), scale_by_joint={}, knee_floor_ramp_iterations=100)
+        FrozenBalanceResidualWrapper(object(), teacher_onnx="unused.onnx", scale_by_joint={}, knee_floor_ramp_iterations=100)
 
 
 def test_lag_buffer_returns_the_value_from_each_robots_own_delay():
