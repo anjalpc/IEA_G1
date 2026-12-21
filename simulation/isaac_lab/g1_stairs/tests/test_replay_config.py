@@ -8,6 +8,7 @@ import torch
 from simulation.isaac_lab.g1_stairs.replay.config import (
     apply_resolved_replay_agent_config,
     extend_course_for_steps,
+    fixed_side_and_turn_commands,
     ramp_forward_command,
     resolved_replay_riser_height,
 )
@@ -55,6 +56,24 @@ class ExtendCourseForStepsTests(unittest.TestCase):
         gen = SimpleNamespace(size=(5.75, 1.2), sub_terrains={"three_step_ascent": stair})
         self.assertEqual(extend_course_for_steps(gen, stair, 3, 0.25), 0.0)
         self.assertEqual(gen.size, (5.75, 1.2))
+
+
+class FixedSideAndTurnCommandTests(unittest.TestCase):
+    # Patch 117: simctl --lateral / --yaw.
+    def test_absent_or_zero_commands_give_zero(self):
+        self.assertEqual(fixed_side_and_turn_commands({}), (0.0, 0.0))
+        self.assertEqual(fixed_side_and_turn_commands(
+            {"commands": {"lateral_velocity_mps": [0.0, 0.0], "yaw_velocity_radps": [0.0]}}), (0.0, 0.0))
+
+    def test_first_value_is_used(self):
+        self.assertEqual(fixed_side_and_turn_commands(
+            {"commands": {"lateral_velocity_mps": [-0.3, -0.3], "yaw_velocity_radps": [0.5, 0.5]}}), (-0.3, 0.5))
+
+    def test_out_of_range_is_rejected(self):
+        with self.assertRaises(ValueError):
+            fixed_side_and_turn_commands({"commands": {"lateral_velocity_mps": [0.9, 0.9]}})
+        with self.assertRaises(ValueError):
+            fixed_side_and_turn_commands({"commands": {"yaw_velocity_radps": [-1.2, -1.2]}})
 
 
 class RampForwardCommandTests(unittest.TestCase):

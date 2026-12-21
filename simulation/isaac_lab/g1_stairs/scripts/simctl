@@ -791,8 +791,8 @@ cd /workspace/IEA_G1
 # as seed k). Single-robot replays were GPU-bound on the A10G (3 in parallel
 # 107 s vs 55 s alone), so batching robots is the speed-up, not processes.
 cmd_traces() {
-    local USAGE="Usage: simctl traces [<checkpoint>...] [--parallel <n>] [--robots <n>] [--name <tag>] [--symmetry check|average] [--heights <m,m,...>] [--executed-clip <x>] [--residual-gate <fade_s>] [--speed <m/s>] [--raw-teacher] [--ramp <s>] [--raw-start <s>] [--clock-level <s>] [--clock-stairs <s>] [--tread-shift <m[,m[,m]]>] [--waist-pitch-off] [--walk-in <m>] [--resync-clock] [--stop <s>] [--walk-stop <m>] [--rear-foot] [--approach-gap <m>] [--dr friction,mass,push,noise,scan|none] [--dr-like <run>] [--dr-scale <0-1>] [--friction-range <lo,hi>] [--action-delay <0-3>] [--motor-scale <0.5-1.5>] [--pd-scale <0.5-1.5>] [--com-x <m>] [--armature-scale <0.5-3>] [--obs-delay <0-3>] [--stair-offset <m>] [--tread-depth <m>] [--arm-hold] [--arm-hold-fraction <f>] [--knee-floor <rad>] [--level-off] [--wait]"
-    local CKPTS=() PARALLEL=3 LAST_ROBOTS=10 NAME=traces SYM=check ONLY="" EXEC_CLIP="" GATE="" SPEED="" RAW="" RAMP="" RAW_START="" CLOCK_LEVEL="" CLOCK_STAIRS="" TSHIFT="" WAIST_OFF="" WALK_IN="" RESYNC="" STOP="" WALK_STOP="" REAR="" GAP="" DR="" DR_LIKE="" DR_SCALE="" FRANGE="" ROBOT_PROBE="" SOFF="" TREAD_DEPTH="" ARM_HOLD="" ARM_FRAC="" KNEE_FLOOR="" LEVEL_OFF="" WAIT=0
+    local USAGE="Usage: simctl traces [<checkpoint>...] [--parallel <n>] [--robots <n>] [--name <tag>] [--symmetry check|average] [--heights <m,m,...>] [--executed-clip <x>] [--residual-gate <fade_s>] [--speed <m/s>] [--lateral <m/s>] [--yaw <rad/s>] [--raw-teacher] [--ramp <s>] [--raw-start <s>] [--clock-level <s>] [--clock-stairs <s>] [--tread-shift <m[,m[,m]]>] [--waist-pitch-off] [--walk-in <m>] [--resync-clock] [--stop <s>] [--walk-stop <m>] [--rear-foot] [--approach-gap <m>] [--dr friction,mass,push,noise,scan|none] [--dr-like <run>] [--dr-scale <0-1>] [--friction-range <lo,hi>] [--action-delay <0-3>] [--motor-scale <0.5-1.5>] [--pd-scale <0.5-1.5>] [--com-x <m>] [--armature-scale <0.5-3>] [--obs-delay <0-3>] [--stair-offset <m>] [--tread-depth <m>] [--arm-hold] [--arm-hold-fraction <f>] [--knee-floor <rad>] [--level-off] [--wait]"
+    local CKPTS=() PARALLEL=3 LAST_ROBOTS=10 NAME=traces SYM=check ONLY="" EXEC_CLIP="" GATE="" SPEED="" RAW="" RAMP="" RAW_START="" CLOCK_LEVEL="" CLOCK_STAIRS="" TSHIFT="" WAIST_OFF="" WALK_IN="" RESYNC="" STOP="" WALK_STOP="" REAR="" GAP="" DR="" DR_LIKE="" DR_SCALE="" FRANGE="" ROBOT_PROBE="" SOFF="" TREAD_DEPTH="" ARM_HOLD="" ARM_FRAC="" KNEE_FLOOR="" LEVEL_OFF="" LAT="" YAW="" WAIT=0
     while [ $# -gt 0 ]; do
         case "$1" in
             --parallel) PARALLEL="${2:?$USAGE}"; shift 2 ;;
@@ -814,6 +814,10 @@ cmd_traces() {
             # Zero-training probe: replay with another forward command
             # (commands.forward_velocity_mps, m/s). Needs --name.
             --speed) SPEED="${2:?$USAGE}"; shift 2 ;;
+            # Patch 117: fixed sideways (m/s, + left) and turn (rad/s, + left)
+            # commands; flat replays only (--heights 0). Need --name.
+            --lateral) LAT="${2:?$USAGE}"; shift 2 ;;
+            --yaw) YAW="${2:?$USAGE}"; shift 2 ;;
             # Probes: Unitree teacher without mirror averaging; forward
             # command ramped from 0 over <s> s (flat only). Need --name.
             --raw-teacher) RAW=1; shift ;;
@@ -910,7 +914,7 @@ cmd_traces() {
     CFG="experiments/g1_stairs/runs/${RUN_ID}/resolved_config.yaml"
     EVAL="experiments/g1_stairs/outputs/evaluation/${NAME}/${RUN_ID}"
     [ -f "$CFG" ] || { echo "Resolved config not found: $CFG" >&2; exit 1; }
-    if [ -n "$EXEC_CLIP$GATE$SPEED$RAW$RAMP$RAW_START$CLOCK_LEVEL$CLOCK_STAIRS$TSHIFT$WAIST_OFF$WALK_IN$RESYNC$STOP$WALK_STOP$REAR$GAP$DR$DR_LIKE$DR_SCALE$FRANGE$ROBOT_PROBE$SOFF$TREAD_DEPTH$ARM_HOLD$ARM_FRAC$KNEE_FLOOR$LEVEL_OFF" ]; then
+    if [ -n "$EXEC_CLIP$GATE$SPEED$RAW$RAMP$RAW_START$CLOCK_LEVEL$CLOCK_STAIRS$TSHIFT$WAIST_OFF$WALK_IN$RESYNC$STOP$WALK_STOP$REAR$GAP$DR$DR_LIKE$DR_SCALE$FRANGE$ROBOT_PROBE$SOFF$TREAD_DEPTH$ARM_HOLD$ARM_FRAC$KNEE_FLOOR$LEVEL_OFF$LAT$YAW" ]; then
         [ "$NAME" != traces ] || { echo "probe options (--executed-clip --residual-gate --speed --raw-teacher --ramp) need --name <tag> (keeps probe traces apart)" >&2; exit 1; }
         mkdir -p "$EVAL"
         local LIKE_CFG=""
@@ -918,9 +922,9 @@ cmd_traces() {
             LIKE_CFG="experiments/g1_stairs/runs/${DR_LIKE}/resolved_config.yaml"
             [ -f "$LIKE_CFG" ] || { echo "--dr-like: resolved config not found: $LIKE_CFG" >&2; exit 1; }
         fi
-        python3 - "$CFG" "$EVAL/resolved_config_probe.yaml" "$EXEC_CLIP" "$GATE" "$SPEED" "$RAW" "$RAMP" "$RAW_START" "$CLOCK_LEVEL" "$LEVEL_OFF" "$CLOCK_STAIRS" "$TSHIFT" "$WAIST_OFF" "$WALK_IN" "$RESYNC" "$STOP" "$WALK_STOP" "$REAR" "$GAP" "$DR" "$SOFF" "$LIKE_CFG" "$DR_SCALE" "$TREAD_DEPTH" "$ARM_HOLD" "$KNEE_FLOOR" "$ARM_FRAC" "$FRANGE" "$ROBOT_PROBE" <<'PY' || exit 1
+        python3 - "$CFG" "$EVAL/resolved_config_probe.yaml" "$EXEC_CLIP" "$GATE" "$SPEED" "$RAW" "$RAMP" "$RAW_START" "$CLOCK_LEVEL" "$LEVEL_OFF" "$CLOCK_STAIRS" "$TSHIFT" "$WAIST_OFF" "$WALK_IN" "$RESYNC" "$STOP" "$WALK_STOP" "$REAR" "$GAP" "$DR" "$SOFF" "$LIKE_CFG" "$DR_SCALE" "$TREAD_DEPTH" "$ARM_HOLD" "$KNEE_FLOOR" "$ARM_FRAC" "$FRANGE" "$ROBOT_PROBE" "$LAT" "$YAW" <<'PY' || exit 1
 import sys, yaml
-cfg = yaml.safe_load(open(sys.argv[1])); clip, gate, speed, raw, ramp, raw_start, clock_level, level_off, clock_stairs, tshift, waist_off, walk_in, resync, stop, walk_stop, rear, gap, dr, soff, like_cfg, dr_scale, tread_depth, arm_hold, knee_floor, arm_frac, frange, robot_probe = sys.argv[3:30]
+cfg = yaml.safe_load(open(sys.argv[1])); clip, gate, speed, raw, ramp, raw_start, clock_level, level_off, clock_stairs, tshift, waist_off, walk_in, resync, stop, walk_stop, rear, gap, dr, soff, like_cfg, dr_scale, tread_depth, arm_hold, knee_floor, arm_frac, frange, robot_probe, lateral, yaw = sys.argv[3:32]
 ctl = cfg.get("balance_residual_control")
 if not isinstance(ctl, dict) or "executed_clip" not in ctl:
     sys.exit("run has no balance_residual_control.executed_clip")
@@ -939,19 +943,37 @@ if gate:
     ctl["residual_gate_fade_s"] = fade
 if speed:
     v = float(speed)
-    if not 0.0 < v <= 1.0:
-        sys.exit("--speed must be in (0, 1.0] m/s")
+    # Patch 117: 0 allowed (turn or step sideways on the spot).
+    if not 0.0 <= v <= 1.0:
+        sys.exit("--speed must be in [0, 1.0] m/s")
     cmd = cfg.get("commands")
     if not isinstance(cmd, dict) or "forward_velocity_mps" not in cmd:
         sys.exit("run has no commands.forward_velocity_mps")
     print(f"Probe: forward command {cmd['forward_velocity_mps']} -> {v} m/s", file=sys.stderr)
     cmd["forward_velocity_mps"] = [v, v]
+# Patch 117: fixed sideways and turn commands (flat replays only; the replay checks).
+for flag, value, key, top, unit in (("--lateral", lateral, "lateral_velocity_mps", 0.8, "m/s"),
+                                    ("--yaw", yaw, "yaw_velocity_radps", 1.0, "rad/s")):
+    if value:
+        v = float(value)
+        if not -top <= v <= top:
+            sys.exit(f"{flag} must be in [-{top}, {top}] {unit}")
+        cmd = cfg.get("commands")
+        if not isinstance(cmd, dict):
+            sys.exit("run has no commands")
+        print(f"Probe: {key} {cmd.get(key, [0.0, 0.0])} -> {v} {unit}", file=sys.stderr)
+        cmd[key] = [v, v]
 if raw:
     ctl = cfg.get("balance_residual_control")
     if not isinstance(ctl, dict):
         sys.exit("run has no balance_residual_control")
     print(f"Probe: teacher_symmetry {ctl.get('teacher_symmetry', 'off')} -> off (raw Unitree teacher)", file=sys.stderr)
     ctl["teacher_symmetry"] = "off"
+    # Patch 117: the one-sided start exists only for the averaged teacher
+    # (the wrapper rejects it otherwise); the raw teacher starts by itself.
+    if ctl.pop("teacher_start_raw_s", 0.0):
+        ctl.pop("teacher_start_until_step", None)
+        print("Probe: one-sided teacher start off (not needed with the raw teacher)", file=sys.stderr)
 if ramp and not walk_stop:   # with --walk-stop, --ramp sets the walk-in speed-up instead (patch 81b)
     r = float(ramp)
     if not 0.0 < r <= 5.0:
@@ -1274,7 +1296,7 @@ PY
 }
 
 cmd_video() {
-    local VIDEO_USAGE="Usage: simctl video <checkpoint> [--height <m>] [--seed <n>] [--trace-only] [--markers] [--residual-gate <fade_s>] [--speed <m/s>] [--raw-teacher] [--ramp <s>] [--raw-start <s>] [--dr friction,mass,push,noise] [--dr-scale <0-1>] [--steps <n>]"
+    local VIDEO_USAGE="Usage: simctl video <checkpoint> [--height <m>] [--seed <n>] [--trace-only] [--markers] [--residual-gate <fade_s>] [--speed <m/s>] [--lateral <m/s>] [--yaw <rad/s>] [--raw-teacher] [--ramp <s>] [--raw-start <s>] [--dr friction,mass,push,noise] [--dr-scale <0-1>] [--steps <n>]"
     if [ $# -lt 1 ]; then
         echo "$VIDEO_USAGE"
         exit 1
@@ -1292,6 +1314,8 @@ cmd_video() {
     GATE_SUFFIX=""
     SPEED=""
     SPEED_SUFFIX=""
+    LAT=""
+    YAW=""
     RAW=""
     RAMP=""
     RAW_START=""
@@ -1364,6 +1388,20 @@ cmd_video() {
                 [ $# -ge 2 ] || { echo "$VIDEO_USAGE"; exit 1; }
                 SPEED="$2"
                 SPEED_SUFFIX="_v${2/./p}"
+                shift 2
+                ;;
+            --lateral)
+                # Patch 117: sideways command in m/s (+ left; flat only).
+                [ $# -ge 2 ] || { echo "$VIDEO_USAGE"; exit 1; }
+                LAT="$2"
+                PROBE_SUFFIX="${PROBE_SUFFIX}_vy${2/./p}"
+                shift 2
+                ;;
+            --yaw)
+                # Patch 117: turn command in rad/s (+ left; flat only).
+                [ $# -ge 2 ] || { echo "$VIDEO_USAGE"; exit 1; }
+                YAW="$2"
+                PROBE_SUFFIX="${PROBE_SUFFIX}_wz${2/./p}"
                 shift 2
                 ;;
             --raw-teacher)
@@ -1456,9 +1494,9 @@ cmd_video() {
     # Always a probe: at least the randomisation setting differs from the run.
     local PROBE="${REPO}/experiments/g1_stairs/outputs/videos/${RUN_ID}/resolved_config_probe${GATE_SUFFIX}${SPEED_SUFFIX}${PROBE_SUFFIX}.yaml"
     mkdir -p "$(dirname "$PROBE")"
-    python3 - "$RESOLVED_CONFIG" "$PROBE" "$GATE" "$SPEED" "$RAW" "$RAMP" "$RAW_START" "$DR" "$DR_SCALE" "$STEPS" <<'PY' || exit 1
+    python3 - "$RESOLVED_CONFIG" "$PROBE" "$GATE" "$SPEED" "$RAW" "$RAMP" "$RAW_START" "$DR" "$DR_SCALE" "$STEPS" "$LAT" "$YAW" <<'PY' || exit 1
 import sys, yaml
-cfg = yaml.safe_load(open(sys.argv[1])); gate, speed, raw, ramp, raw_start, dr, dr_scale, steps = sys.argv[3:11]
+cfg = yaml.safe_load(open(sys.argv[1])); gate, speed, raw, ramp, raw_start, dr, dr_scale, steps, lateral, yaw = sys.argv[3:13]
 if dr_scale and not dr:
     sys.exit("--dr-scale needs --dr <factors>")
 if not dr:
@@ -1497,19 +1535,37 @@ if gate:
     ctl["residual_gate_fade_s"] = fade
 if speed:
     v = float(speed)
-    if not 0.0 < v <= 1.0:
-        sys.exit("--speed must be in (0, 1.0] m/s")
+    # Patch 117: 0 allowed (turn or step sideways on the spot).
+    if not 0.0 <= v <= 1.0:
+        sys.exit("--speed must be in [0, 1.0] m/s")
     cmd = cfg.get("commands")
     if not isinstance(cmd, dict) or "forward_velocity_mps" not in cmd:
         sys.exit("run has no commands.forward_velocity_mps")
     print(f"Probe: forward command {cmd['forward_velocity_mps']} -> {v} m/s", file=sys.stderr)
     cmd["forward_velocity_mps"] = [v, v]
+# Patch 117: fixed sideways and turn commands (flat replays only; the replay checks).
+for flag, value, key, top, unit in (("--lateral", lateral, "lateral_velocity_mps", 0.8, "m/s"),
+                                    ("--yaw", yaw, "yaw_velocity_radps", 1.0, "rad/s")):
+    if value:
+        v = float(value)
+        if not -top <= v <= top:
+            sys.exit(f"{flag} must be in [-{top}, {top}] {unit}")
+        cmd = cfg.get("commands")
+        if not isinstance(cmd, dict):
+            sys.exit("run has no commands")
+        print(f"Probe: {key} {cmd.get(key, [0.0, 0.0])} -> {v} {unit}", file=sys.stderr)
+        cmd[key] = [v, v]
 if raw:
     ctl = cfg.get("balance_residual_control")
     if not isinstance(ctl, dict):
         sys.exit("run has no balance_residual_control")
     print(f"Probe: teacher_symmetry {ctl.get('teacher_symmetry', 'off')} -> off (raw Unitree teacher)", file=sys.stderr)
     ctl["teacher_symmetry"] = "off"
+    # Patch 117: the one-sided start exists only for the averaged teacher
+    # (the wrapper rejects it otherwise); the raw teacher starts by itself.
+    if ctl.pop("teacher_start_raw_s", 0.0):
+        ctl.pop("teacher_start_until_step", None)
+        print("Probe: one-sided teacher start off (not needed with the raw teacher)", file=sys.stderr)
 if ramp:
     r = float(ramp)
     if not 0.0 < r <= 5.0:

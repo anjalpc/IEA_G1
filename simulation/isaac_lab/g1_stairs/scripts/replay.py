@@ -477,6 +477,17 @@ def main() -> None:
             f"command={replay.forward_velocity_mps}",
             flush=True,
         )
+        # Patch 117: sideways and turn commands only on flat replays; stair
+        # rows steer lateral and yaw themselves (steer_stair_command).
+        if replay.lateral_velocity_mps or replay.yaw_velocity_radps:
+            if applied_riser_height_m != 0.0:
+                raise SystemExit("lateral / yaw commands are for flat replays only (--heights 0)")
+            print(
+                "[INFO] Fixed flat command:",
+                f"lateral={replay.lateral_velocity_mps}",
+                f"yaw={replay.yaw_velocity_radps}",
+                flush=True,
+            )
 
     # Fixed world-coordinate evaluation camera.
     #

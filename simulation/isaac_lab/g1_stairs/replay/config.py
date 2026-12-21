@@ -16,6 +16,8 @@ class AppliedReplayConfig:
     tread_depth_m: float
     step_count: int
     forward_velocity_mps: float
+    lateral_velocity_mps: float = 0.0
+    yaw_velocity_radps: float = 0.0
 
 
 def extend_course_for_steps(terrain_generator, stair_cfg, step_count, tread_depth_m) -> float:
@@ -90,10 +92,9 @@ def apply_resolved_replay_config(env_cfg, path: Path) -> AppliedReplayConfig:
     # Unitree's trained forward limit; stair training itself stays <= 0.5.
     if not 0.0 <= forward_velocity_mps <= 1.0:
         raise ValueError("invalid resolved forward velocity")
-    # Optional fixed turn command for evaluation (default: none).
-    yaw_velocity_radps = float((resolved.get("commands", {}).get("yaw_velocity_radps") or [0.0])[0])
-    if not -1.0 <= yaw_velocity_radps <= 1.0:
-        raise ValueError("invalid resolved yaw velocity")
+    # Optional fixed sideways and turn commands for evaluation (default: none;
+    # patch 117: simctl --lateral / --yaw, flat replays only, checked by replay.py).
+    lateral_velocity_mps, yaw_velocity_radps = fixed_side_and_turn_commands(resolved)
 
     terrain_generator = env_cfg.scene.terrain.terrain_generator
     stair_cfg = terrain_generator.sub_terrains["three_step_ascent"]
@@ -113,6 +114,8 @@ def apply_resolved_replay_config(env_cfg, path: Path) -> AppliedReplayConfig:
     velocity = env_cfg.commands.base_velocity
     velocity.ranges.lin_vel_x = (forward_velocity_mps, forward_velocity_mps)
     velocity.limit_ranges.lin_vel_x = (forward_velocity_mps, forward_velocity_mps)
+    velocity.ranges.lin_vel_y = (lateral_velocity_mps, lateral_velocity_mps)
+    velocity.limit_ranges.lin_vel_y = (lateral_velocity_mps, lateral_velocity_mps)
     velocity.ranges.ang_vel_z = (yaw_velocity_radps, yaw_velocity_radps)
     velocity.limit_ranges.ang_vel_z = (yaw_velocity_radps, yaw_velocity_radps)
 
@@ -124,7 +127,23 @@ def apply_resolved_replay_config(env_cfg, path: Path) -> AppliedReplayConfig:
         tread_depth_m=tread_depth_m,
         step_count=step_count,
         forward_velocity_mps=forward_velocity_mps,
+        lateral_velocity_mps=lateral_velocity_mps,
+        yaw_velocity_radps=yaw_velocity_radps,
     )
+
+
+def fixed_side_and_turn_commands(resolved: dict) -> tuple[float, float]:
+    """(lateral m/s, yaw rad/s) from ``commands``: the first value of each
+    range (replays use one fixed command), 0 when absent. Limits: Unitree's
+    keyboard deploy values (0.8 m/s sideways, 1.0 rad/s turn)."""
+    commands = resolved.get("commands", {}) or {}
+    lateral = float((commands.get("lateral_velocity_mps") or [0.0])[0])
+    yaw = float((commands.get("yaw_velocity_radps") or [0.0])[0])
+    if not -0.8 <= lateral <= 0.8:
+        raise ValueError("invalid resolved lateral velocity")
+    if not -1.0 <= yaw <= 1.0:
+        raise ValueError("invalid resolved yaw velocity")
+    return lateral, yaw
 
 
 def apply_resolved_replay_agent_config(agent_cfg, resolved: dict) -> None:
