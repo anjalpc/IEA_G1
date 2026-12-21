@@ -1,13 +1,17 @@
-# IEA G1 interaction stack
+# IEA G1 research and robotics stack
 
-ROS 2 packages and operator scripts for running handshake and card-presentation interactions on a Unitree G1 with BrainCo Revo2 hands.
+Robotics development, simulation, training, and runtime stack for a Unitree G1 with BrainCo Revo2 hands.
 
-This repository has two distinct uses:
+This repository has three main workflows:
 
 - **Robot runtime (PC2):** ROS 2 Foxy nodes run on the robot and own the arms, hands, and cameras.
-- **Workstation development:** the repository's Docker container provides ROS 2 Humble, MuJoCo, Unitree SDKs, and test tools without changing the host machine.
+- **Workstation development:** the development container provides ROS 2 Humble, MuJoCo, Unitree SDKs, and test tools without changing the host machine.
+- **Isaac Lab stair training:** a separate GPU container runs the pinned reinforcement-learning environment and recorded stair experiments.
 
 ## Start here
+
+The consolidated hardware, SDK, simulation, and stair-training reference is
+[IEA G1 system contract](docs/reference/g1_system_contract.md).
 
 Choose the workflow that matches your machine:
 
@@ -15,10 +19,25 @@ Choose the workflow that matches your machine:
 |---|---|---|
 | Deploy or operate handshake/card | G1 robot (PC2) | [Robot deployment](docs/setup/robot-deployment.md) |
 | Build, test, or simulate | Linux workstation | [Development container](docs/setup/development-container.md) |
+| Train or evaluate stair locomotion | NVIDIA GPU workstation / AWS | [Isaac Lab reproducibility](docs/setup/reproducibility.md) |
 | Tune card presentation | Robot and simulator | [Card presentation](docs/setup/card-presentation.md) |
-| Understand or run simulation | Development container | [Simulation guide](simulation/README.md) |
+| Understand or run simulation | Development container | [Simulation guide](simulation/mujoco/README.md) |
 
 Do not run the physical robot stack from the development container. The container is for development and simulation; the Foxy runtime executes directly on PC2.
+
+### Stair-training quick start
+
+```bash
+./scripts/setup_workspace.sh
+docker/isaac-lab/build.sh
+docker/isaac-lab/run.sh
+
+simulation/isaac_lab/g1_stairs/scripts/simctl \
+  train experiments/g1_stairs/configs/004_experiment_b_smoke.yaml
+```
+
+See [Isaac Lab reproducibility](docs/setup/reproducibility.md) for pinned revisions and expected results.
+
 
 ## Repository map
 
@@ -27,12 +46,19 @@ IEA_G1/
 ├── config/
 │   ├── cyclonedds_humble.xml       # ROS discovery for the dev container
 │   └── udev/*.rules.example        # optional BrainCo permission template
-├── docker/                          # reproducible Humble/MuJoCo dev image
-├── docs/setup/                      # focused setup and deployment guides
+├── docker/
+│   ├── development/                # ROS 2 Humble development container
+│   └── isaac-lab/                  # pinned Isaac Lab runtime wrapper
+├── docs/                            # setup and reference documentation
+├── experiments/
+│   └── g1_stairs/                  # experiment definitions, archive, local generated data
 ├── ros2_ws/src/                     # ROS 2 source packages
 ├── scripts/                         # supported operator entry points
-├── simulation/                      # models, mappings, validation, demos
-└── vendor/brainco_hand_server/      # pinned ARM64 BrainCo runtime for PC2
+├── simulation/
+│   ├── mujoco/                     # MuJoCo models, mappings, validation, demos
+│   └── isaac_lab/
+│       └── g1_stairs/              # stair task, training, evaluation, visualization
+└── third_party/brainco_hand_server/      # pinned ARM64 BrainCo runtime for PC2
 ```
 
 Generated `ros2_ws/build`, `ros2_ws/install`, and `ros2_ws/log` directories are local outputs and are intentionally not committed.
@@ -146,20 +172,20 @@ colcon build --symlink-install
 source install/setup.bash
 cd ..
 pytest -q
-python3 simulation/validate_config.py
+python3 simulation/mujoco/validate_config.py
 ```
 
 Use `./scripts/dev.sh shell --gui` on a Linux X11 host when you need the MuJoCo viewer.
 
-## What `simulation/` is for
+## What `simulation/mujoco/` is for
 
-`simulation/` is a safe development and validation environment. It lets contributors check configuration, robot/hand model composition, state-machine behavior, joint mappings, motion limits, and policy compatibility before touching hardware.
+`simulation/mujoco/` is a safe development and validation environment. It lets contributors check configuration, robot/hand model composition, state-machine behavior, joint mappings, motion limits, and policy compatibility before touching hardware.
 
 It contains:
 
-- redistributable Unitree G1 and BrainCo Revo2 descriptions/meshes under `simulation/vendor/`;
-- configuration contracts and joint mappings under `simulation/config/`;
-- a small surrogate model for fast tests under `simulation/models/`;
+- redistributable Unitree G1 and BrainCo Revo2 descriptions/meshes under `simulation/mujoco/vendor/`;
+- configuration contracts and joint mappings under `simulation/mujoco/config/`;
+- a small surrogate model for fast tests under `simulation/mujoco/models/`;
 - model composition, policy inspection, validation, and demo tools;
 - provenance and license information for vendored assets.
 
@@ -179,7 +205,7 @@ Simulation is not copied to PC2 for normal operation. It does not prove a motion
 ```bash
 bash -n scripts/*.sh
 python3 -m compileall -q scripts simulation ros2_ws/src
-python3 simulation/validate_config.py
+python3 simulation/mujoco/validate_config.py
 ```
 
 Then run the package tests in the development container and document any physical validation separately.

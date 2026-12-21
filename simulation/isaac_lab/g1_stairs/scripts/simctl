@@ -1,0 +1,1717 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+REPO="/home/ubuntu/workspace/IEA_G1"
+WORKSPACE="/home/ubuntu/workspace"
+
+EXPERIMENT_ROOT="${REPO}/experiments/g1_stairs"
+RUN_ROOT="${EXPERIMENT_ROOT}/runs"
+LOG_ROOT="${EXPERIMENT_ROOT}/logs"
+OUTPUT_ROOT="${EXPERIMENT_ROOT}/outputs"
+STATE_DIR="${WORKSPACE}/state/IEA_G1"
+LAUNCHER_LOG_DIR="${STATE_DIR}/launcher_logs"
+CURRENT_RUN="${STATE_DIR}/current_run"
+CURRENT_PID="${STATE_DIR}/current_pid"
+TRAIN_WRAPPER="${REPO}/simulation/isaac_lab/g1_stairs/scripts/run_aws_recorded_experiment.sh"
+TB_PORT=6006
+CONTAINER="isaac-lab-fixed"
+
+ensure_state_dirs() {
+    mkdir -p "$STATE_DIR" "$LAUNCHER_LOG_DIR"
+}
+
+cd "$REPO"
+
+usage() {
+    cat <<USAGE
+Usage:
+  simctl train <config.yaml>
+  simctl stop
+  simctl status [--all]          (--all: every reward term and episode ending)
+  simctl info
+  simctl runs
+  simctl use <run_id>
+  simctl tensorboard {start|status|stop}
+  simctl video <checkpoint> [--height <m>] [--seed <n>] [--trace-only] [--markers]
+  simctl traces [<checkpoint>...] [--parallel <n>] [--robots <n>] [--name <tag>] [--symmetry check|average] [--heights <m,m,...>]   (trace batch + pass/fail report + tarball)
+  simctl showcase <checkpoint> [--robots <n>] [--rows <n>] [--seconds <s>] [--height <m>] [--seed <n>] [--no-markers]
+  simctl help
+USAGE
+}
+
+ensure_container_running() {
+    if ! docker inspect "$CONTAINER" >/dev/null 2>&1; then
+        echo "Required container does not exist: $CONTAINER" >&2
+        echo "Refusing to recreate it automatically." >&2
+        exit 1
+    fi
+
+    RUNNING="$(
+        docker inspect \
+          --format '{{.State.Running}}' \
+          "$CONTAINER"
+    )"
+
+    if [ "$RUNNING" != "true" ]; then
+        echo "Starting container: $CONTAINER"
+
+        docker start "$CONTAINER" >/dev/null
+
+        for _ in {1..10}; do
+            RUNNING="$(
+                docker inspect \
+                  --format '{{.State.Running}}' \
+                  "$CONTAINER"
+            )"
+
+            if [ "$RUNNING" = "true" ]; then
+                echo "Container running."
+                return 0
+            fi
+
+            sleep 1
+        done
+
+        echo "Container failed to start: $CONTAINER" >&2
+        exit 1
+    fi
+}
+
+current_run() {
+    if [ ! -f "$CURRENT_RUN" ]; then
+        echo "No current training run recorded." >&2
+        exit 1
+    fi
+    cat "$CURRENT_RUN"
+}
+
+train_dir_to_host() {
+    local train_dir="$1"
+
+    case "$train_dir" in
+        /workspace/IEA_G1/experiments/g1_stairs/logs/*)
+            echo "${train_dir/\/workspace\/IEA_G1/$REPO}"
+            ;;
+        /workspace/IEA_G1/logs/*)
+            local relative="${train_dir#/workspace/IEA_G1/logs/}"
+            echo "${LOG_ROOT}/${relative}"
+            ;;
+        *)
+            echo "Unsupported training directory: $train_dir" >&2
+            return 1
+            ;;
+    esac
+}
+
+cmd_runs() {
+    echo "========================================"
+    echo " AVAILABLE RECORDED RUNS"
+    echo "========================================"
+
+    CURRENT=""
+    if [ -f "$CURRENT_RUN" ]; then
+        CURRENT="$(cat "$CURRENT_RUN")"
+    fi
+
+    found=0
+
+    for dir in "$RUN_ROOT"/*; do
+        [ -d "$dir" ] || continue
+
+        run_id="$(basename "$dir")"
+        manifest="$dir/run_manifest.yaml"
+
+        if [ -f "$manifest" ]; then
+            status="$(
+                grep -E '^  status:' "$manifest" \
+                | tail -n 1 \
+                | sed 's/^  status:[[:space:]]*//' \
+                || true
+            )"
+        else
+            status="unknown"
+        fi
+
+        marker=" "
+        if [ "$run_id" = "$CURRENT" ]; then
+            marker="*"
+        fi
+
+        printf "%s %-55s %s\n" "$marker" "$run_id" "${status:-unknown}"
+        found=1
+    done
+
+    if [ "$found" -eq 0 ]; then
+        echo "No recorded runs found."
+    fi
+
+    echo
+    echo "* = currently selected run"
+}
+
+cmd_use() {
+    if [ $# -ne 1 ]; then
+        echo "Usage: simctl use <run_id>"
+        exit 1
+    fi
+
+    RUN_ID="$1"
+    RUN_DIR="${RUN_ROOT}/${RUN_ID}"
+
+    if [ ! -d "$RUN_DIR" ]; then
+        echo "Run not found:"
+        echo "  $RUN_DIR"
+        echo
+        echo "Use 'simctl runs' to list available runs."
+        exit 1
+    fi
+
+    ensure_state_dirs
+    printf '%s\n' "$RUN_ID" > "$CURRENT_RUN"
+
+    echo "Selected run:"
+    echo "  $RUN_ID"
+    echo
+    echo "Commands such as status, traces and video now use this run."
+}
+
+cmd_train() {
+    if [ $# -lt 1 ]; then
+        echo "Missing experiment config."
+        usage
+        exit 1
+    fi
+
+    CONFIG="$1"
+
+    if [ ! -f "$CONFIG" ]; then
+        echo "Config not found: $CONFIG"
+        exit 1
+    fi
+
+    if [ -n "$(git status --porcelain)" ]; then
+        echo "Refusing to train from a dirty worktree."
+        git status --short
+        exit 1
+    fi
+
+    ensure_container_running
+
+    BASE="$(basename "$CONFIG" .yaml)"
+    RUN_ID="${BASE}_$(date -u +%Y%m%d_%H%M%S)"
+    LOG="${LAUNCHER_LOG_DIR}/${RUN_ID}_launcher.log"
+
+    ensure_state_dirs
+    printf '%s\n' "$RUN_ID" > "$CURRENT_RUN"
+
+    echo "========================================"
+    echo " G1 STAIR TRAINING"
+    echo "========================================"
+    echo "Config: $CONFIG"
+    echo "Run:    $RUN_ID"
+    echo "Log:    $LOG"
+    echo
+
+    nohup "$TRAIN_WRAPPER" \
+        "$CONFIG" \
+        --run-id "$RUN_ID" \
+        > "$LOG" 2>&1 &
+
+    PID=$!
+
+    echo "$PID" > "$CURRENT_PID"
+
+    echo "Started."
+    echo "PID: $PID"
+    echo
+    echo "Use:"
+    echo "  simulation/isaac_lab/g1_stairs/scripts/simctl status"
+}
+
+cmd_stop() {
+    ensure_state_dirs
+
+    local RUN_ID=""
+    local LAUNCHER_PID=""
+    local TRAIN_PIDS=""
+    local LEFT=""
+
+    if [ -f "$CURRENT_RUN" ]; then
+        RUN_ID="$(cat "$CURRENT_RUN")"
+    fi
+
+    if [ -f "$CURRENT_PID" ]; then
+        LAUNCHER_PID="$(cat "$CURRENT_PID")"
+    fi
+
+    echo "========================================"
+    echo " STOP G1 STAIR TRAINING"
+    echo "========================================"
+
+    if [ -n "$RUN_ID" ]; then
+        echo "Run: $RUN_ID"
+    else
+        echo "Run: not recorded"
+    fi
+
+    # Stop the actual Isaac/RSL-RL process inside the persistent container.
+    # The PID stored by simctl belongs to the host-side launcher wrapper, not
+    # necessarily the final Python training process.
+    if docker inspect "$CONTAINER" >/dev/null 2>&1; then
+        if [ "$(
+            docker inspect \
+              --format '{{.State.Running}}' \
+              "$CONTAINER"
+        )" = "true" ]; then
+
+            TRAIN_PIDS="$(
+                docker exec "$CONTAINER" bash -lc '
+                    ps -eo pid,args \
+                    | awk "/run_isaac_stairs.py train/ && !/awk/ {print \$1}"
+                ' || true
+            )"
+
+            if [ -n "$TRAIN_PIDS" ]; then
+                echo "Training PID(s) in container: $TRAIN_PIDS"
+                echo "Sending SIGTERM..."
+
+                docker exec "$CONTAINER" bash -lc "
+                    kill -TERM $TRAIN_PIDS
+                "
+
+                for _ in {1..10}; do
+                    sleep 1
+
+                    LEFT="$(
+                        docker exec "$CONTAINER" bash -lc '
+                            ps -eo pid,args \
+                            | awk "/run_isaac_stairs.py train/ && !/awk/ {print \$1}"
+                        ' || true
+                    )"
+
+                    if [ -z "$LEFT" ]; then
+                        break
+                    fi
+                done
+
+                if [ -n "$LEFT" ]; then
+                    echo "Still running after SIGTERM: $LEFT"
+                    echo "Sending SIGKILL..."
+
+                    docker exec "$CONTAINER" bash -lc "
+                        kill -KILL $LEFT
+                    "
+                fi
+            else
+                echo "No active run_isaac_stairs.py train process found."
+            fi
+        else
+            echo "Container is not running."
+        fi
+    else
+        echo "Container does not exist: $CONTAINER"
+    fi
+
+    # Also stop the host launcher wrapper if it survived after the child
+    # training process exited.
+    if [ -n "$LAUNCHER_PID" ] \
+       && [[ "$LAUNCHER_PID" =~ ^[0-9]+$ ]] \
+       && kill -0 "$LAUNCHER_PID" 2>/dev/null; then
+
+        echo "Stopping launcher PID: $LAUNCHER_PID"
+        kill -TERM "$LAUNCHER_PID" 2>/dev/null || true
+
+        for _ in {1..5}; do
+            if ! kill -0 "$LAUNCHER_PID" 2>/dev/null; then
+                break
+            fi
+            sleep 1
+        done
+
+        if kill -0 "$LAUNCHER_PID" 2>/dev/null; then
+            echo "Launcher still alive; sending SIGKILL."
+            kill -KILL "$LAUNCHER_PID" 2>/dev/null || true
+        fi
+    fi
+
+    rm -f "$CURRENT_PID"
+
+    LEFT=""
+
+    if docker inspect "$CONTAINER" >/dev/null 2>&1 \
+       && [ "$(
+           docker inspect \
+             --format '{{.State.Running}}' \
+             "$CONTAINER"
+       )" = "true" ]; then
+
+        LEFT="$(
+            docker exec "$CONTAINER" bash -lc '
+                ps -eo pid,args \
+                | awk "/run_isaac_stairs.py train/ && !/awk/ {print \$1}"
+            ' || true
+        )"
+    fi
+
+    if [ -n "$LEFT" ]; then
+        echo "ERROR: training process is still running: $LEFT" >&2
+        return 1
+    fi
+
+    echo "Training stopped."
+}
+
+cmd_status() {
+    RUN_ID="$(current_run)"
+    RUN_DIR="${RUN_ROOT}/${RUN_ID}"
+    MANIFEST="${RUN_DIR}/run_manifest.yaml"
+    METRICS="${RUN_DIR}/training_metrics.csv"
+    LOG="${LAUNCHER_LOG_DIR}/${RUN_ID}_launcher.log"
+
+    echo "========================================"
+    echo " G1 TRAINING STATUS"
+    echo "========================================"
+    echo "Run: $RUN_ID"
+
+    if [ -f "$MANIFEST" ]; then
+        STATUS="$(grep -E '^  status:' "$MANIFEST" | tail -n 1 | sed 's/^  status:[[:space:]]*//')"
+        EXIT_CODE="$(grep -E '^  exit_code:' "$MANIFEST" | tail -n 1 | sed 's/^  exit_code:[[:space:]]*//' || true)"
+        echo "Status: ${STATUS:-unknown}"
+        [ -n "${EXIT_CODE:-}" ] && echo "Exit code: $EXIT_CODE"
+    else
+        echo "Status: starting"
+    fi
+
+    if [ -f "$METRICS" ]; then
+        python3 - "$METRICS" "${RUN_DIR}/resolved_config.yaml" "${RUN_DIR}/reward_components.csv" "$LOG" <<'STATUS_PY'
+import csv
+import math
+import re
+import sys
+from pathlib import Path
+
+metrics_path, resolved_path, rewards_path, log_path = (Path(a) for a in sys.argv[1:5])
+
+
+def read_csv(path):
+    if not path.is_file():
+        return []
+    with path.open(newline="") as stream:
+        return list(csv.DictReader(stream))
+
+
+def num(row, key):
+    try:
+        value = float(row.get(key, ""))
+    except (TypeError, ValueError):
+        return None
+    return value if math.isfinite(value) else None
+
+
+def hms(seconds):
+    seconds = int(max(seconds, 0))
+    return f"{seconds // 3600}h {seconds % 3600 // 60:02d}m {seconds % 60:02d}s"
+
+
+rows = read_csv(metrics_path)
+max_iterations = None
+if resolved_path.is_file():
+    try:
+        import yaml
+        resolved = yaml.safe_load(resolved_path.read_text(encoding="utf-8")) or {}
+        max_iterations = int(resolved["execution"]["maximum_iterations"])
+    except Exception:
+        max_iterations = None
+
+print()
+print("PROGRESS")
+if rows:
+    last = rows[-1]
+    iteration = int(float(last.get("iteration") or 0))
+    wall = num(last, "wall_time_s")
+    # A resumed run starts counting at its checkpoint's next iteration.
+    start = int(float(rows[0].get("iteration") or 0))
+    done = iteration + 1 - start
+    if max_iterations:
+        frac = min(done / max_iterations, 1.0)
+        bar = "#" * int(frac * 30) + "-" * (30 - int(frac * 30))
+        print(f"  Iteration:  {iteration} / {start + max_iterations - 1}  [{bar}] {100 * frac:5.1f}%")
+    else:
+        print(f"  Iteration:  {iteration} (maximum not found in resolved config)")
+    if wall is not None and done > 0:
+        per_iteration = wall / done
+        print(f"  Elapsed:    {hms(wall)}   ({per_iteration:.1f} s / iteration)")
+        if max_iterations:
+            print(f"  Remaining:  ~{hms(per_iteration * (max_iterations - done))}")
+    steps_per_s = num(last, "environment_steps_per_second")
+    if steps_per_s:
+        print(f"  Env steps/s: {steps_per_s:,.0f}")
+else:
+    print("  Training metrics: NOT RECORDED yet")
+
+STATUS_PY
+    fi
+    python3 "${REPO}/simulation/isaac_lab/g1_stairs/scripts/training_status.py" "$RUN_DIR" "$LOG" "$@" || true
+
+    echo
+    echo "Latest checkpoint:"
+
+    TRAIN_DIR="$(resolve_train_dir 2>/dev/null || true)"
+
+    if [ -n "$TRAIN_DIR" ] && [ -d "$TRAIN_DIR" ]; then
+        LATEST_CHECKPOINT="$(
+            find "$TRAIN_DIR" -maxdepth 1 -type f -name 'model_*.pt' \
+                2>/dev/null \
+                | sed -E 's/.*model_([0-9]+)\.pt/\1 &/' \
+                | sort -n \
+                | tail -n 1 \
+                | cut -d' ' -f2- || true
+        )"
+
+        if [ -n "$LATEST_CHECKPOINT" ]; then
+            echo "$LATEST_CHECKPOINT"
+        else
+            echo "No checkpoint found yet."
+        fi
+    else
+        echo "Not resolved yet."
+    fi
+
+    echo
+    if curl -fsS --max-time 1 "http://127.0.0.1:${TB_PORT}/" >/dev/null 2>&1; then
+        echo "TensorBoard: running on AWS port ${TB_PORT} (open the local address VS Code shows for it)"
+    else
+        echo "TensorBoard: not running"
+        echo "Start with: simctl tensorboard start"
+    fi
+    echo "========================================"
+}
+
+tensorboard_is_running() {
+    curl -fsS --max-time 1 \
+        "http://127.0.0.1:${TB_PORT}/" \
+        >/dev/null 2>&1
+}
+
+cmd_tensorboard() {
+    local action="${1:-status}"
+
+    case "$action" in
+        start)
+            ensure_container_running
+
+            if tensorboard_is_running; then
+                echo "TensorBoard already running."
+                echo "Open: http://localhost:${TB_PORT}"
+                return 0
+            fi
+
+            echo "Starting TensorBoard..."
+
+            docker exec -d \
+                "$CONTAINER" \
+                bash -lc "
+                exec /workspace/isaaclab/isaaclab.sh -p -m tensorboard.main \
+                  --logdir /workspace/IEA_G1/experiments/g1_stairs/logs/rsl_rl \
+                  --host 127.0.0.1 \
+                  --port ${TB_PORT} \
+                  > /tmp/tensorboard.log 2>&1
+                "
+
+            for _ in {1..10}; do
+                if tensorboard_is_running; then
+                    echo "TensorBoard started."
+                    echo "Open: http://localhost:${TB_PORT}"
+                    return 0
+                fi
+                sleep 1
+            done
+
+            echo "TensorBoard failed to start." >&2
+            echo "Container log:" >&2
+            docker exec "$CONTAINER" \
+                tail -n 40 /tmp/tensorboard.log 2>/dev/null || true
+            return 1
+            ;;
+
+        status)
+            if tensorboard_is_running; then
+                echo "TensorBoard: running"
+                echo "Address: http://localhost:${TB_PORT}"
+            else
+                echo "TensorBoard: not running"
+            fi
+            ;;
+
+        stop)
+            if ! tensorboard_is_running; then
+                echo "TensorBoard is not running."
+                return 0
+            fi
+
+            docker exec "$CONTAINER" bash -lc \
+                "pkill -f '[t]ensorboard.main.*--port ${TB_PORT}' || true"
+
+            for _ in {1..10}; do
+                if ! tensorboard_is_running; then
+                    echo "TensorBoard stopped."
+                    return 0
+                fi
+                sleep 1
+            done
+
+            echo "TensorBoard is still responding on port ${TB_PORT}." >&2
+            return 1
+            ;;
+
+        *)
+            echo "Usage: simctl tensorboard {start|status|stop}" >&2
+            return 1
+            ;;
+    esac
+}
+
+resolve_train_dir() {
+    local RUN_ID
+    local LOG
+    local TRAIN_DIR
+    local HOST_DIR
+    local FALLBACK
+
+    RUN_ID="$(current_run)"
+    LOG="${LAUNCHER_LOG_DIR}/${RUN_ID}_launcher.log"
+
+    # Preferred path:
+    # runs launched through `simctl train` have a launcher log containing
+    # the exact RSL-RL training directory.
+    if [ -f "$LOG" ]; then
+        TRAIN_DIR="$(
+            grep -oE '/workspace/IEA_G1/(experiments/g1_stairs/)?logs/rsl_rl/[^[:space:]]+' "$LOG" \
+            | head -n 1 || true
+        )"
+
+        if [ -n "$TRAIN_DIR" ]; then
+            HOST_DIR="$(train_dir_to_host "$TRAIN_DIR")"
+
+            if [ -d "$HOST_DIR" ]; then
+                echo "$HOST_DIR"
+                return 0
+            fi
+        fi
+    fi
+
+    # Fallback:
+    # recorded experiments may be launched directly through
+    # run_aws_recorded_experiment.sh and therefore have no simctl launcher
+    # log.  Their RSL-RL directory still uses RUN_ID as the final directory
+    # name, so resolve it directly from the recorded log tree.
+    FALLBACK="$(
+        find \
+          "${LOG_ROOT}/rsl_rl" \
+          -mindepth 2 \
+          -maxdepth 2 \
+          -type d \
+          -name "$RUN_ID" \
+          -print \
+          2>/dev/null \
+          | head -n 1
+    )"
+
+    if [ -n "$FALLBACK" ] && [ -d "$FALLBACK" ]; then
+        echo "$FALLBACK"
+        return 0
+    fi
+
+    echo "Could not resolve RSL-RL training directory for run:" >&2
+    echo "  $RUN_ID" >&2
+    echo >&2
+    echo "Checked launcher log:" >&2
+    echo "  $LOG" >&2
+    echo >&2
+    echo "Checked recorded log root:" >&2
+    echo "  ${LOG_ROOT}/rsl_rl" >&2
+    return 1
+}
+
+cmd_showcase() {
+    # Presentation video: several robots on scattered stair courses, random
+    # start times, moving 1080p camera (replay.py --showcase). Not an
+    # evaluation: no traces, use `simctl video` for single-robot recordings.
+    local USAGE="Usage: simctl showcase <checkpoint> [--robots <n>] [--rows <n>] [--seconds <s>] [--height <m>] [--seed <n>] [--no-markers]"
+    if [ $# -lt 1 ]; then
+        echo "$USAGE"
+        exit 1
+    fi
+
+    CHECKPOINT="$1"
+    shift
+    ROBOTS=24
+    ROWS=3
+    SECONDS_LONG=14
+    HEIGHT=0.02
+    SEED=1
+    MARKERS_OPTION="--markers"
+
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --robots|--rows|--seed)
+                if [ $# -lt 2 ] || ! [[ "$2" =~ ^[0-9]+$ ]]; then
+                    echo "$1 needs a non-negative integer"
+                    exit 1
+                fi
+                case "$1" in
+                    --robots) ROBOTS="$2" ;;
+                    --rows) ROWS="$2" ;;
+                    --seed) SEED="$2" ;;
+                esac
+                shift 2
+                ;;
+            --seconds|--height)
+                [ $# -ge 2 ] || { echo "$USAGE"; exit 1; }
+                if [ "$1" = "--seconds" ]; then SECONDS_LONG="$2"; else HEIGHT="$2"; fi
+                shift 2
+                ;;
+            --no-markers)
+                MARKERS_OPTION=""
+                shift
+                ;;
+            *)
+                echo "$USAGE"
+                exit 1
+                ;;
+        esac
+    done
+
+    if ! [[ "$CHECKPOINT" =~ ^[0-9]+$ ]]; then
+        echo "Checkpoint must be an integer, for example: 10200"
+        exit 1
+    fi
+    if [ "$ROBOTS" -lt 1 ] || [ "$ROBOTS" -gt 64 ]; then
+        echo "--robots must be 1 to 64"
+        exit 1
+    fi
+    if [ "$ROWS" -lt 1 ] || [ $((ROBOTS % ROWS)) -ne 0 ]; then
+        echo "--rows must divide --robots (e.g. 24 robots, 3 rows)"
+        exit 1
+    fi
+    if ! awk -v h="$HEIGHT" 'BEGIN { exit !(h ~ /^([0-9]+([.][0-9]*)?|[.][0-9]+)$/ && h >= 0.0 && h <= 0.20) }'; then
+        echo "Height must be a number in [0.0, 0.20] metres"
+        exit 1
+    fi
+    # Policy step is 0.02 s (50 steps per second of video).
+    if ! awk -v s="$SECONDS_LONG" 'BEGIN { exit !(s ~ /^([0-9]+([.][0-9]*)?|[.][0-9]+)$/ && s > 0 && s <= 17) }'; then
+        echo "--seconds must be in (0, 17] (episodes time out at 18 s)"
+        exit 1
+    fi
+    VIDEO_LENGTH="$(awk -v s="$SECONDS_LONG" 'BEGIN { printf "%d", s * 50 + 0.5 }')"
+
+    RUN_ID="$(current_run)"
+    TRAIN_DIR="$(resolve_train_dir)"
+    MODEL="${TRAIN_DIR}/model_${CHECKPOINT}.pt"
+    if [ ! -f "$MODEL" ]; then
+        echo "Checkpoint not found:"
+        echo "  $MODEL"
+        exit 1
+    fi
+    RESOLVED_CONFIG="${REPO}/experiments/g1_stairs/runs/${RUN_ID}/resolved_config.yaml"
+    if [ ! -f "$RESOLVED_CONFIG" ]; then
+        echo "Resolved config not found:"
+        echo "  $RESOLVED_CONFIG"
+        exit 1
+    fi
+    TASK="$(python3 -c 'import sys, yaml; print(yaml.safe_load(open(sys.argv[1]))["task"]["id"])' "$RESOLVED_CONFIG")"
+    if [ "$TASK" != "Unitree-IEA-G1-29dof-Stairs-Footsteps-v0" ]; then
+        echo "Showcase needs the footstep task, this run is: $TASK"
+        exit 1
+    fi
+
+    ensure_container_running
+
+    HEIGHT_CM="$(awk -v h="$HEIGHT" 'BEGIN { printf "%02d", int(h * 100.0 + 0.5) }')"
+    OUTPUT_DIR="/workspace/IEA_G1/experiments/g1_stairs/outputs/videos/${RUN_ID}/showcase_model_${CHECKPOINT}_n${ROBOTS}_r${ROWS}_h${HEIGHT_CM}cm_seed${SEED}"
+    CONTAINER_MODEL="${MODEL/$REPO/\/workspace\/IEA_G1}"
+    CONTAINER_RESOLVED_CONFIG="${RESOLVED_CONFIG/$REPO/\/workspace\/IEA_G1}"
+
+    echo "========================================"
+    echo " G1 SHOWCASE RECORDING"
+    echo "========================================"
+    echo "Run:        $RUN_ID"
+    echo "Checkpoint: model_${CHECKPOINT}.pt"
+    echo "Robots:     $ROBOTS in $ROWS rows, height $HEIGHT m, seed $SEED"
+    echo "Length:     ${SECONDS_LONG} s (${VIDEO_LENGTH} steps)"
+    echo
+
+    docker exec \
+      --env UNITREE_RL_LAB_ROOT=/workspace/unitree_rl_lab \
+      "$CONTAINER" \
+      bash -lc "
+cd /workspace/IEA_G1
+
+/workspace/isaaclab/isaaclab.sh -p \
+  simulation/isaac_lab/g1_stairs/scripts/replay.py \
+  --task ${TASK} \
+  --showcase \
+  --showcase_rows ${ROWS} \
+  ${MARKERS_OPTION} \
+  --num_envs ${ROBOTS} \
+  --riser_height_override ${HEIGHT} \
+  --view side \
+  --output_dir '${OUTPUT_DIR}' \
+  --video_length ${VIDEO_LENGTH} \
+  --seed ${SEED} \
+  --checkpoint '${CONTAINER_MODEL}' \
+  --resolved_config '${CONTAINER_RESOLVED_CONFIG}' \
+  --project_commit '$(git rev-parse HEAD)' \
+  --isaaclab_commit '3c6e67bb5c7ada942a6d1884ab69338f57596f77' \
+  --unitree_rl_commit '4960b84732b0c2ec593dccbfe963fda1bcd7b1e3' \
+  --unitree_diff_sha256 '54a60bd3ed9de27514530c82936cb43e6b1c5074fee173e81ee271b7ca238b1f' \
+  --headless \
+  --device cuda:0
+"
+
+    HOST_OUTPUT="${OUTPUT_DIR/\/workspace\/IEA_G1/$REPO}"
+    VIDEO_FILE="$(find "$HOST_OUTPUT" -type f -name '*.mp4' -print -quit 2>/dev/null || true)"
+    if [ -z "$VIDEO_FILE" ]; then
+        echo "ERROR: no video was written to $HOST_OUTPUT" >&2
+        exit 1
+    fi
+    echo
+    echo "Video: $VIDEO_FILE"
+    echo "Copy to Windows:"
+    echo "  scp aws-g1-training:${VIDEO_FILE} \$HOME\\Downloads\\"
+}
+
+# Trace batch for checkpoint analysis of the selected run. Without checkpoint
+# numbers it takes the run's last checkpoint and the ones nearest 40% and 70%
+# of the run. Each checkpoint: flat 3 robots and every stair height of the
+# run's training terrain (last checkpoint 10 robots, others 4),
+# --trace-only --symmetry check, 600 steps; then trace_report.py and a
+# tarball. One replay per checkpoint and height drives all its robots on
+# identical courses (replay.py --num_envs N, seed 1; robot k is written
+# as seed k). Single-robot replays were GPU-bound on the A10G (3 in parallel
+# 107 s vs 55 s alone), so batching robots is the speed-up, not processes.
+cmd_traces() {
+    local USAGE="Usage: simctl traces [<checkpoint>...] [--parallel <n>] [--robots <n>] [--name <tag>] [--symmetry check|average] [--heights <m,m,...>] [--executed-clip <x>] [--residual-gate <fade_s>] [--speed <m/s>] [--raw-teacher] [--ramp <s>] [--raw-start <s>] [--clock-level <s>] [--clock-stairs <s>] [--tread-shift <m[,m[,m]]>] [--waist-pitch-off] [--walk-in <m>] [--resync-clock] [--stop <s>] [--walk-stop <m>] [--rear-foot] [--approach-gap <m>] [--dr friction,mass,push,noise,scan|none] [--dr-like <run>] [--dr-scale <0-1>] [--friction-range <lo,hi>] [--action-delay <0-3>] [--motor-scale <0.5-1.5>] [--pd-scale <0.5-1.5>] [--com-x <m>] [--armature-scale <0.5-3>] [--obs-delay <0-3>] [--stair-offset <m>] [--tread-depth <m>] [--arm-hold] [--arm-hold-fraction <f>] [--knee-floor <rad>] [--level-off] [--wait]"
+    local CKPTS=() PARALLEL=3 LAST_ROBOTS=10 NAME=traces SYM=check ONLY="" EXEC_CLIP="" GATE="" SPEED="" RAW="" RAMP="" RAW_START="" CLOCK_LEVEL="" CLOCK_STAIRS="" TSHIFT="" WAIST_OFF="" WALK_IN="" RESYNC="" STOP="" WALK_STOP="" REAR="" GAP="" DR="" DR_LIKE="" DR_SCALE="" FRANGE="" ROBOT_PROBE="" SOFF="" TREAD_DEPTH="" ARM_HOLD="" ARM_FRAC="" KNEE_FLOOR="" LEVEL_OFF="" WAIT=0
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --parallel) PARALLEL="${2:?$USAGE}"; shift 2 ;;
+            # Patch 108: robots per height for the last checkpoint (default 10, at most 40).
+            --robots) LAST_ROBOTS="${2:?$USAGE}"; shift 2 ;;
+            --name) NAME="${2:?$USAGE}"; shift 2 ;;
+            --symmetry) SYM="${2:?$USAGE}"; shift 2 ;;
+            # A subset of the run's training heights (all by default), e.g.
+            # --heights 0,0.06,0.10,0.14 for a curriculum run.
+            --heights) ONLY="${2:?$USAGE}"; shift 2 ;;
+            # Zero-training probe: replay with another executed action clip
+            # (balance_residual_control.executed_clip, raw action units; joint
+            # target = default + 0.25 rad x action). Needs its own --name.
+            --executed-clip) EXEC_CLIP="${2:?$USAGE}"; shift 2 ;;
+            # Zero-training probe: residual only on stair tiles until the
+            # climb is complete, then faded out over <fade_s> s (Unitree
+            # teacher alone on flat tiles and the platform). Needs --name.
+            --residual-gate) GATE="${2:?$USAGE}"; shift 2 ;;
+            # Zero-training probe: replay with another forward command
+            # (commands.forward_velocity_mps, m/s). Needs --name.
+            --speed) SPEED="${2:?$USAGE}"; shift 2 ;;
+            # Probes: Unitree teacher without mirror averaging; forward
+            # command ramped from 0 over <s> s (flat only). Need --name.
+            --raw-teacher) RAW=1; shift ;;
+            --ramp) RAMP="${2:?$USAGE}"; shift 2 ;;
+            # Probe: raw teacher for the first <s> s of a move (first step).
+            --raw-start) RAW_START="${2:?$USAGE}"; shift 2 ;;
+            # Probe: footstep_clock.period_level_s (fixed level-ground cycle).
+            --clock-level) CLOCK_LEVEL="${2:?$USAGE}"; shift 2 ;;
+            # Probe: fixed stair cycle on the 20 cm riser (s), other heights on the
+            # same line from period_stairs_s; clock jitter 0 (every robot the same cycle).
+            --clock-stairs) CLOCK_STAIRS="${2:?$USAGE}"; shift 2 ;;
+            # Probe: tread targets moved <m>,<m>,<m> (tread 1 first, + forward,
+            # |m| <= 0.03; replay only). Patch 74b's --tread1-forward x is --tread-shift x.
+            --tread-shift) TSHIFT="${2:?$USAGE}"; shift 2 ;;
+            # Probe: no residual on waist pitch (teacher waist pitch only; replay only).
+            --waist-pitch-off) WAIST_OFF=1; shift ;;
+            # Probe: walk-in gate. Teacher alone until the pelvis is within <m> of the
+            # first riser, residual fades in over 0.4 s, out after the climb
+            # (fade from --residual-gate, default 0.8 s). Replay only.
+            --walk-in) WALK_IN="${2:?$USAGE}"; shift 2 ;;
+            # Probe (with --walk-in): re-phase the gait clock to the first lift-off
+            # after the residual gate opens.
+            --resync-clock) RESYNC=1; shift ;;
+            # Probe (with --ramp, flat only): forward command back to 0 from <s> s
+            # over 0.5 s (joystick released).
+            --stop) STOP="${2:?$USAGE}"; shift 2 ;;
+            # Probe (patch 76): stair rows start 1.7 m before the first riser, the
+            # teacher walks in alone at 0.35 m/s, stops ~<m> before the riser, settles
+            # 1 s, then the residual climbs (gate after_stop). 18 s replays.
+            --walk-stop) WALK_STOP="${2:?$USAGE}"; shift 2 ;;
+            --rear-foot) REAR=1; shift ;;
+            --approach-gap) GAP="${2:?$USAGE}"; shift 2 ;;
+            --dr) DR="${2:?$USAGE}"; shift 2 ;;
+            --wait) WAIT=1; shift ;;
+            # Patch 88: take friction / mass ranges and height scan noise from another
+            # run's resolved config (same distributions for checkpoints of different runs).
+            --dr-like) DR_LIKE="${2:?$USAGE}"; shift 2 ;;
+            # Patch 89: pushes, observation noise (height scan included) and the
+            # stair offset at this fraction of full strength (friction / mass unscaled).
+            --dr-scale) DR_SCALE="${2:?$USAGE}"; shift 2 ;;
+            # Patch 107: replay friction from this range instead of the run's (needs --dr friction).
+            --friction-range) FRANGE="${2:?$USAGE}"; shift 2 ;;
+            # Patch 109: sim-to-real probes (late commands, motor strength, PD gains).
+            --action-delay) ROBOT_PROBE="$ROBOT_PROBE action_delay_steps=${2:?$USAGE}"; shift 2 ;;
+            --motor-scale) ROBOT_PROBE="$ROBOT_PROBE motor_strength_scale=${2:?$USAGE}"; shift 2 ;;
+            --pd-scale) ROBOT_PROBE="$ROBOT_PROBE pd_gain_scale=${2:?$USAGE}"; shift 2 ;;
+            --com-x) ROBOT_PROBE="$ROBOT_PROBE com_offset_x_m=${2:?$USAGE}"; shift 2 ;;
+            --armature-scale) ROBOT_PROBE="$ROBOT_PROBE armature_scale=${2:?$USAGE}"; shift 2 ;;
+            --obs-delay) ROBOT_PROBE="$ROBOT_PROBE obs_delay_steps=${2:?$USAGE}"; shift 2 ;;
+            --stair-offset) SOFF="${2:?$USAGE}"; shift 2 ;;
+            # Patch 93: replay on treads of this depth (trained on 0.25 m).
+            --tread-depth) TREAD_DEPTH="${2:?$USAGE}"; shift 2 ;;
+            # Patch 95: arms held at their pose when the climb gate opens.
+            --arm-hold) ARM_HOLD=1; shift ;;
+            # Patch 104: arms held only this fraction of the way (0-1; --arm-hold = 1).
+            --arm-hold-fraction) ARM_FRAC="${2:?$USAGE}"; shift 2 ;;
+            # Patch 102: knee targets kept at or above this angle [rad] (hard stop -0.087).
+            --knee-floor) KNEE_FLOOR="${2:?$USAGE}"; shift 2 ;;
+            # Probe: footstep / clock rewards unpaid on level ground (patch 68).
+            --level-off) LEVEL_OFF=1; shift ;;
+            [0-9]*) CKPTS+=("$1"); shift ;;
+            *) echo "$USAGE" >&2; exit 1 ;;
+        esac
+    done
+    [[ "$PARALLEL" =~ ^[1-9]$ ]] || { echo "--parallel must be 1-9" >&2; exit 1; }
+    [[ "$LAST_ROBOTS" =~ ^[0-9]+$ ]] && [ "$LAST_ROBOTS" -ge 1 ] && [ "$LAST_ROBOTS" -le 40 ] || { echo "--robots must be 1-40" >&2; exit 1; }
+    # average: drive with (clip(pi(s)) + M clip(pi(M s)))/2, a diagnostic of a
+    # mirror-symmetric residual (replay.py --symmetry).
+    [[ "$SYM" =~ ^(check|average)$ ]] || { echo "--symmetry must be check or average" >&2; exit 1; }
+    if [ -f "$CURRENT_PID" ] && kill -0 "$(cat "$CURRENT_PID")" 2>/dev/null; then
+        if [ "$WAIT" = 1 ]; then
+            # Patch 84: chain replays onto the end of training.
+            echo "Waiting for training (PID $(cat "$CURRENT_PID")) to finish..." >&2
+            while kill -0 "$(cat "$CURRENT_PID")" 2>/dev/null; do sleep 300; done
+            sleep 60
+        else
+            echo "Training is running (PID $(cat "$CURRENT_PID")); replays would slow it down. Wait, add --wait, or run: simctl stop" >&2
+            exit 1
+        fi
+    fi
+    local RUN_ID TRAIN_DIR CFG EVAL HEIGHTS LAST
+    RUN_ID="$(current_run)"; TRAIN_DIR="$(resolve_train_dir)"
+    if [ ${#CKPTS[@]} -eq 0 ]; then
+        local SAVED
+        SAVED="$(find "$TRAIN_DIR" -maxdepth 1 -name 'model_*.pt' | sed -E 's/.*model_([0-9]+)\.pt/\1/' | sort -n)"
+        [ -n "$SAVED" ] || { echo "No checkpoints in $TRAIN_DIR" >&2; exit 1; }
+        read -r -a CKPTS <<< "$(echo "$SAVED" | awk '{c[NR]=$1} END{
+            a=c[1]; b=c[NR];
+            for (k=1; k<=2; k++) { t = a + (k==1 ? 0.4 : 0.7) * (b - a); best=c[1];
+                for (i=1; i<=NR; i++) if ((c[i]-t)^2 < (best-t)^2) best=c[i]; pick[best]=1 }
+            pick[b]=1; for (x in pick) printf "%s ", x }' | tr ' ' '\n' | sort -n | tr '\n' ' ')"
+        echo "Checkpoints chosen: ${CKPTS[*]}"
+    fi
+    CFG="experiments/g1_stairs/runs/${RUN_ID}/resolved_config.yaml"
+    EVAL="experiments/g1_stairs/outputs/evaluation/${NAME}/${RUN_ID}"
+    [ -f "$CFG" ] || { echo "Resolved config not found: $CFG" >&2; exit 1; }
+    if [ -n "$EXEC_CLIP$GATE$SPEED$RAW$RAMP$RAW_START$CLOCK_LEVEL$CLOCK_STAIRS$TSHIFT$WAIST_OFF$WALK_IN$RESYNC$STOP$WALK_STOP$REAR$GAP$DR$DR_LIKE$DR_SCALE$FRANGE$ROBOT_PROBE$SOFF$TREAD_DEPTH$ARM_HOLD$ARM_FRAC$KNEE_FLOOR$LEVEL_OFF" ]; then
+        [ "$NAME" != traces ] || { echo "probe options (--executed-clip --residual-gate --speed --raw-teacher --ramp) need --name <tag> (keeps probe traces apart)" >&2; exit 1; }
+        mkdir -p "$EVAL"
+        local LIKE_CFG=""
+        if [ -n "$DR_LIKE" ]; then
+            LIKE_CFG="experiments/g1_stairs/runs/${DR_LIKE}/resolved_config.yaml"
+            [ -f "$LIKE_CFG" ] || { echo "--dr-like: resolved config not found: $LIKE_CFG" >&2; exit 1; }
+        fi
+        python3 - "$CFG" "$EVAL/resolved_config_probe.yaml" "$EXEC_CLIP" "$GATE" "$SPEED" "$RAW" "$RAMP" "$RAW_START" "$CLOCK_LEVEL" "$LEVEL_OFF" "$CLOCK_STAIRS" "$TSHIFT" "$WAIST_OFF" "$WALK_IN" "$RESYNC" "$STOP" "$WALK_STOP" "$REAR" "$GAP" "$DR" "$SOFF" "$LIKE_CFG" "$DR_SCALE" "$TREAD_DEPTH" "$ARM_HOLD" "$KNEE_FLOOR" "$ARM_FRAC" "$FRANGE" "$ROBOT_PROBE" <<'PY' || exit 1
+import sys, yaml
+cfg = yaml.safe_load(open(sys.argv[1])); clip, gate, speed, raw, ramp, raw_start, clock_level, level_off, clock_stairs, tshift, waist_off, walk_in, resync, stop, walk_stop, rear, gap, dr, soff, like_cfg, dr_scale, tread_depth, arm_hold, knee_floor, arm_frac, frange, robot_probe = sys.argv[3:30]
+ctl = cfg.get("balance_residual_control")
+if not isinstance(ctl, dict) or "executed_clip" not in ctl:
+    sys.exit("run has no balance_residual_control.executed_clip")
+if clip:
+    clip = float(clip)
+    if not 0.0 < clip <= 10.0:
+        sys.exit("--executed-clip must be in (0, 10]")
+    print(f"Probe: executed_clip {ctl['executed_clip']} -> {clip}", file=sys.stderr)
+    ctl["executed_clip"] = clip
+if gate:
+    fade = float(gate)
+    if not 0.0 < fade <= 5.0:
+        sys.exit("--residual-gate fade must be in (0, 5] s")
+    print(f"Probe: residual on stair tiles only, faded over {fade} s after the climb", file=sys.stderr)
+    ctl["residual_gate"] = "stair_tiles"
+    ctl["residual_gate_fade_s"] = fade
+if speed:
+    v = float(speed)
+    if not 0.0 < v <= 1.0:
+        sys.exit("--speed must be in (0, 1.0] m/s")
+    cmd = cfg.get("commands")
+    if not isinstance(cmd, dict) or "forward_velocity_mps" not in cmd:
+        sys.exit("run has no commands.forward_velocity_mps")
+    print(f"Probe: forward command {cmd['forward_velocity_mps']} -> {v} m/s", file=sys.stderr)
+    cmd["forward_velocity_mps"] = [v, v]
+if raw:
+    ctl = cfg.get("balance_residual_control")
+    if not isinstance(ctl, dict):
+        sys.exit("run has no balance_residual_control")
+    print(f"Probe: teacher_symmetry {ctl.get('teacher_symmetry', 'off')} -> off (raw Unitree teacher)", file=sys.stderr)
+    ctl["teacher_symmetry"] = "off"
+if ramp and not walk_stop:   # with --walk-stop, --ramp sets the walk-in speed-up instead (patch 81b)
+    r = float(ramp)
+    if not 0.0 < r <= 5.0:
+        sys.exit("--ramp must be in (0, 5] s")
+    print(f"Probe: forward command ramps from 0 over {r} s (flat replays only)", file=sys.stderr)
+    cfg.setdefault("replay", {})["command_ramp_s"] = r
+if raw_start:
+    # Patch 81: "step" = one-sided teacher until the first step lands (cap 2 s).
+    step = raw_start == "step"
+    rs = 2.0 if step else float(raw_start)
+    if not 0.0 < rs <= 2.0:
+        sys.exit("--raw-start must be in (0, 2] s or 'step'")
+    ctl = cfg.get("balance_residual_control")
+    if not isinstance(ctl, dict) or ctl.get("teacher_symmetry") != "average":
+        sys.exit("--raw-start needs balance_residual_control.teacher_symmetry average")
+    if step:
+        print("Probe: one-sided Unitree teacher (side drawn 50/50 per move) until the first step lands (max 2 s), then averaged", file=sys.stderr)
+    else:
+        print(f"Probe: one-sided Unitree teacher (side drawn 50/50 per move) for the first {rs} s of each move, then averaged", file=sys.stderr)
+    ctl["teacher_start_raw_s"] = rs
+    ctl["teacher_start_until_step"] = step
+if clock_level:
+    lv = float(clock_level)
+    if not 0.4 <= lv <= 2.0:
+        sys.exit("--clock-level must be in [0.4, 2.0] s")
+    clk = cfg.get("footstep_clock")
+    if not isinstance(clk, dict) or not clk.get("enabled"):
+        sys.exit("run has no footstep_clock")
+    print(f"Probe: level-ground clock cycle {lv} s (flat tiles and after the climb)", file=sys.stderr)
+    clk["period_level_s"] = lv
+if level_off:
+    clk = cfg.get("footstep_clock")
+    if not isinstance(clk, dict) or not clk.get("enabled"):
+        sys.exit("run has no footstep_clock")
+    print("Probe: footstep and clock rewards unpaid on level ground", file=sys.stderr)
+    clk["level_rewards_off"] = True
+if clock_stairs:
+    top = float(clock_stairs)
+    clk = cfg.get("footstep_clock")
+    if not isinstance(clk, dict) or not clk.get("enabled"):
+        sys.exit("run has no footstep_clock")
+    base, rise = float(clk["period_stairs_s"]), float(clk.get("period_stairs_rise_from_m", 0.0))
+    if not base <= top <= 2.0 or rise >= 0.20:
+        sys.exit(f"--clock-stairs must be in [{base}, 2.0] s")
+    per_m = (top - base) / (0.20 - rise)
+    print(f"Probe: stair cycle {base} s to {rise} m, then {per_m:.3f} s/m (20 cm {top} s); "
+          f"period_jitter {clk['period_jitter']} -> 0", file=sys.stderr)
+    clk["period_stairs_per_m"] = round(per_m, 6)
+    clk["period_jitter"] = 0.0
+if tshift:
+    # Per-tread target shift (tread 1 first), + towards the next riser.
+    shift = [float(s) for s in tshift.split(",")]
+    if len(shift) > 3 or not any(shift) or any(abs(s) > 0.03 for s in shift):
+        sys.exit("--tread-shift takes 1-3 values in [-0.03, 0.03] m, not all zero")
+    print(f"Probe: tread target shift {[round(s * 100, 1) for s in shift]} cm", file=sys.stderr)
+    cfg.setdefault("replay", {})["tread_target_shift_m"] = shift
+if waist_off:
+    brc = cfg.get("balance_residual_control")
+    if not isinstance(brc, dict) or not isinstance(brc.get("scale_by_joint"), dict) \
+            or "waist_pitch_joint" not in brc["scale_by_joint"]:
+        sys.exit("run has no balance_residual_control.scale_by_joint.waist_pitch_joint")
+    print(f"Probe: waist_pitch residual scale {brc['scale_by_joint']['waist_pitch_joint']} -> 0", file=sys.stderr)
+    brc["scale_by_joint"]["waist_pitch_joint"] = 0.0
+if walk_in:
+    d = float(walk_in)
+    if not 0.0 < d <= 3.0:
+        sys.exit("--walk-in must be in (0, 3] m")
+    ctl = cfg.get("balance_residual_control")
+    if not isinstance(ctl, dict) or not ctl.get("enabled"):
+        sys.exit("run has no balance_residual_control")
+    ctl["residual_gate"] = "walk_in"
+    ctl["residual_gate_walk_in_m"] = d
+    ctl["residual_gate_fade_in_s"] = 0.4
+    ctl.setdefault("residual_gate_fade_s", 0.8)
+    if resync:
+        ctl["residual_gate_resync_clock"] = True
+        print("Probe: clock re-phased at the first lift-off after the gate opens", file=sys.stderr)
+    print(f"Probe: walk-in gate, residual on within {d} m of the first riser (fade in 0.4 s, "
+          f"out {ctl['residual_gate_fade_s']} s); flat tiles teacher only", file=sys.stderr)
+if resync and not walk_in:
+    sys.exit("--resync-clock needs --walk-in")
+if stop:
+    if not ramp:
+        sys.exit("--stop needs --ramp")
+    st = float(stop)
+    if not float(ramp) < st <= 30.0:
+        sys.exit("--stop must be after the ramp and <= 30 s")
+    print(f"Probe: forward command back to 0 from {st} s over 0.5 s", file=sys.stderr)
+    cfg.setdefault("replay", {})["command_stop_s"] = st
+if walk_stop:
+    if walk_in or gate:
+        sys.exit("--walk-stop sets its own gate; drop --walk-in / --residual-gate")
+    d = float(walk_stop)
+    clock = cfg.get("footstep_clock")
+    ctl = cfg.get("balance_residual_control")
+    if not isinstance(clock, dict) or not clock.get("enabled") or not isinstance(ctl, dict):
+        sys.exit("run has no footstep_clock / balance_residual_control")
+    # Without --ramp the run's own walk-in ramp (patch 84; 1.0 s before walk-in had one).
+    own = float((clock.get("walk_in") or {}).get("ramp_s", 1.0))
+    clock["walk_in"] = {"enabled": True, "start_distance_m": 1.7, "stop_distance_m": [d, d],
+                        "walk_speed_mps": 0.35, "ramp_s": float(ramp) if ramp else own,
+                        "stop_ramp_s": 0.5, "settle_s": [1.0, 1.0]}
+    if ramp:  # patch 81b: --ramp also sets the walk-in speed-up (0 or 0.2-3 s)
+        print(f"Probe: walk-in command ramps from 0 over {float(ramp)} s", file=sys.stderr)
+    ctl["residual_gate"] = "after_stop"
+    ctl["residual_gate_fade_in_s"] = 0.2
+    ctl.setdefault("residual_gate_fade_s", 0.8)
+    print(f"Probe: walk in from 1.7 m, stop ~{d} m before the riser, settle 1 s, then climb "
+          f"(residual fades in 0.2 s after the stop); flat tiles teacher only", file=sys.stderr)
+if dr == "none":
+    # Patch 84: replay a randomised run in the perfect world (baseline comparison).
+    cfg["domain_randomization"] = None
+    dr = ""
+    print("Probe: domain randomisation off", file=sys.stderr)
+if like_cfg and not dr:
+    sys.exit("--dr-like needs --dr <factors>")
+if dr_scale and not dr:
+    sys.exit("--dr-scale needs --dr <factors>")
+if frange and "friction" not in dr.split(","):
+    sys.exit("--friction-range needs --dr friction")
+if dr or soff:
+    # Patch 82: Unitree's own randomisation and/or a fixed stair position error.
+    # Patch 87: exactly the listed factors (single-factor probes of a randomised
+    # run); the run's friction / mass ranges are kept, everything not listed is
+    # off. scan = noise plus the run's height scan noise.
+    run = cfg.get("domain_randomization") or {}
+    if like_cfg:
+        run = yaml.safe_load(open(like_cfg)).get("domain_randomization") or {}
+        if not any(k in run for k in ("friction_range", "mass_range_kg", "height_scan_noise_m")):
+            sys.exit("--dr-like: that run has no friction_range / mass_range_kg / height_scan_noise_m")
+        print(f"Probe: randomisation ranges from {like_cfg}", file=sys.stderr)
+    d = {k: run[k] for k in ("friction_range", "mass_range_kg") if k in run}
+    names = {"friction": "friction", "mass": "mass", "push": "push", "noise": "obs_noise", "scan": "obs_noise"}
+    for item in [x for x in dr.split(",") if x]:
+        if item not in names:
+            sys.exit("--dr takes a comma list of friction,mass,push,noise,scan")
+        d[names[item]] = True
+    if frange:
+        try:
+            lo, hi = (float(x) for x in frange.split(","))
+        except ValueError:
+            sys.exit("--friction-range takes lo,hi")
+        if not 0.1 <= lo <= hi <= 1.5:
+            sys.exit("--friction-range must satisfy 0.1 <= lo <= hi <= 1.5")
+        d["friction_range"] = [lo, hi]
+    if "scan" in dr.split(","):
+        if not float(run.get("height_scan_noise_m", 0.0)) > 0.0:
+            sys.exit("--dr scan needs a run trained with height_scan_noise_m")
+        d["height_scan_noise_m"] = run["height_scan_noise_m"]
+    if soff:
+        o = float(soff)
+        if not -0.05 <= o <= 0.05:
+            sys.exit("--stair-offset must be in [-0.05, 0.05] m")
+        d["stair_offset_m"] = [o, o]
+    if dr_scale:
+        if not 0.0 < float(dr_scale) <= 1.0:
+            sys.exit("--dr-scale must be in (0, 1]")
+        d["fixed_scale"] = float(dr_scale)
+    cfg["domain_randomization"] = d
+    print(f"Probe: domain randomisation {d} (stair offset +: robot believes the stairs are further away)", file=sys.stderr)
+if robot_probe:
+    # Patch 109/110: added on top of whatever --dr left (none, single factors or the run's).
+    d = cfg.get("domain_randomization") or {}
+    limits = {"action_delay_steps": (0, 3), "obs_delay_steps": (0, 3), "motor_strength_scale": (0.5, 1.5),
+              "pd_gain_scale": (0.5, 1.5), "armature_scale": (0.5, 3.0), "com_offset_x_m": (-0.05, 0.05)}
+    for item in robot_probe.split():
+        key, value = item.split("=")
+        try:
+            d[key] = int(value) if key.endswith("_steps") else float(value)
+        except ValueError:
+            sys.exit(f"{key} needs a number")
+        lo, hi = limits[key]
+        if not lo <= d[key] <= hi:
+            sys.exit(f"{key} must be in [{lo}, {hi}] (--action-delay/--obs-delay 0-3 steps, --motor-scale/--pd-scale 0.5-1.5, --armature-scale 0.5-3, --com-x -0.05..0.05 m)")
+    cfg["domain_randomization"] = d
+    print(f"Probe: robot {robot_probe.strip()}", file=sys.stderr)
+if gap:
+    g = float(gap)
+    if not 0.14 <= g < 0.20:
+        sys.exit("--approach-gap must be in [0.14, 0.20) m (default 0.20)")
+    pre = (cfg.get("footstep_clock") or {}).get("pre_riser")
+    if pre:
+        # Patch 96: walk_in.reset_walk_in re-applies footstep_clock.pre_riser at
+        # the first reset and would overwrite the replay constant, so set the
+        # run's own pre-riser gap instead.
+        print(f"Probe: pre-riser stance target {pre['gap_m'] * 100:.1f} -> {g * 100:.1f} cm before the riser", file=sys.stderr)
+        pre["gap_m"] = g
+    else:
+        print(f"Probe: pre-riser stance target {g * 100:.0f} cm before the riser (default 20)", file=sys.stderr)
+        cfg.setdefault("replay", {})["approach_last_gap_m"] = g
+if rear:
+    w = (cfg.get("footstep_clock") or {}).get("walk_in") or {}
+    if not w.get("enabled"):
+        sys.exit("--rear-foot needs --walk-stop or a run trained with the walk-in")
+    w["first_foot"] = "rear"
+    print("Probe: the climb starts with the rear foot (the one behind after the stop)", file=sys.stderr)
+if tread_depth:
+    t = float(tread_depth)
+    if not 0.20 <= t <= 0.35:
+        sys.exit("--tread-depth must be in [0.20, 0.35] m (trained 0.25)")
+    print(f"Probe: tread depth {cfg['terrain']['tread_depth_m']} -> {t} m (plan targets and the stair_geometry observation follow it)", file=sys.stderr)
+    cfg["terrain"]["tread_depth_m"] = t
+if arm_hold:
+    if cfg["balance_residual_control"].get("residual_gate") != "after_stop":
+        sys.exit("--arm-hold needs the run's residual_gate after_stop")
+    cfg["balance_residual_control"]["arm_hold_during_climb"] = True
+    cfg["balance_residual_control"].pop("arm_hold_fraction", None)
+    print("Probe: arms held at their pose when the climb gate opens", file=sys.stderr)
+if arm_frac:
+    if arm_hold:
+        sys.exit("give --arm-hold or --arm-hold-fraction, not both")
+    if cfg["balance_residual_control"].get("residual_gate") != "after_stop":
+        sys.exit("--arm-hold-fraction needs the run's residual_gate after_stop")
+    try:
+        af = float(arm_frac)
+    except ValueError:
+        sys.exit("--arm-hold-fraction takes a number in [0, 1]")
+    if not 0.0 <= af <= 1.0:
+        sys.exit("--arm-hold-fraction must be in [0, 1]")
+    cfg["balance_residual_control"].pop("arm_hold_during_climb", None)
+    cfg["balance_residual_control"]["arm_hold_fraction"] = af
+    print(f"Probe: arms held {af:.2f} of the way to their pose when the climb gate opens", file=sys.stderr)
+if knee_floor:
+    try:
+        kf = float(knee_floor)
+    except ValueError:
+        sys.exit("--knee-floor takes an angle in rad")
+    if not -0.087 <= kf <= 0.3:
+        sys.exit("--knee-floor must be in [-0.087, 0.3] rad (hard stop to default pose)")
+    cfg["balance_residual_control"]["knee_target_floor_rad"] = kf
+    print(f"Probe: knee targets kept at or above {kf:+.3f} rad", file=sys.stderr)
+yaml.safe_dump(cfg, open(sys.argv[2], "w"), sort_keys=False)
+PY
+        CFG="$EVAL/resolved_config_probe.yaml"
+    fi
+    for M in "${CKPTS[@]}"; do
+        [ -f "${TRAIN_DIR}/model_${M}.pt" ] || { echo "Checkpoint not found: ${TRAIN_DIR}/model_${M}.pt" >&2; exit 1; }
+    done
+    HEIGHTS="$(python3 -c "import sys,yaml; print(' '.join(str(h) for h in yaml.safe_load(open(sys.argv[1]))['terrain']['riser_heights_m']))" "$CFG")"
+    if [ -n "$ONLY" ]; then
+        HEIGHTS="$(python3 - "$ONLY" $HEIGHTS <<'PY'
+import sys
+want, have = sys.argv[1].split(","), [float(h) for h in sys.argv[2:]]
+try:
+    picked = [float(w) for w in want if w.strip()]
+except ValueError:
+    sys.exit(f"--heights takes metres separated by commas, got {sys.argv[1]!r}")
+bad = [w for w in picked if not 0.0 <= w <= 0.20]
+if bad or not picked:
+    sys.exit(f"--heights {bad or sys.argv[1]} must be in [0.0, 0.20] m")
+new = [w for w in picked if not any(abs(w - h) < 1e-9 for h in have)]
+if new:
+    # The replay sets the riser with --riser_height_override, so any height
+    # works; one the run never trained on is a probe (e.g. 13 cm between 12/14).
+    print(f"Note: {new} not among the run's heights {have}; replayed as probes", file=sys.stderr)
+print(" ".join(str(w) for w in sorted(set(picked))))
+PY
+)" || exit 1
+    fi
+    LAST="$(printf '%s\n' "${CKPTS[@]}" | sort -n | tail -n 1)"
+    ensure_container_running
+    docker exec "$CONTAINER" pkill -9 -f g1_stairs/scripts/replay.py >/dev/null 2>&1 || true
+
+    local JOBS="/tmp/simctl_traces_jobs.txt"
+    : > "$JOBS"
+    for M in "${CKPTS[@]}"; do
+        for H in $HEIGHTS; do
+            # Last checkpoint: 10 robots on every height (flat drift needs
+            # more than 3); robots 1-3 keep the same start as before.
+            local ROBOTS=3
+            if awk -v h="$H" 'BEGIN{exit !(h > 0)}'; then ROBOTS=4; fi
+            [ "$M" = "$LAST" ] && ROBOTS=$LAST_ROBOTS
+            echo "$M $H $ROBOTS" >> "$JOBS"
+        done
+    done
+
+    # Walk-in runs (--walk-stop, or a run trained with footstep_clock.walk_in)
+    # need 18 s: walk-in, stop and settle take 3-6 s before the climb starts.
+    export TR_EVAL="$EVAL" TR_CFG="$CFG" TR_TRAIN="${TRAIN_DIR/$REPO/\/workspace\/IEA_G1}" TR_COMMIT="$(git rev-parse HEAD)" TR_CONTAINER="$CONTAINER" TR_SYM="$SYM" TR_LEN="$(python3 -c "import sys,yaml; w=(yaml.safe_load(open(sys.argv[1])).get('footstep_clock') or {}).get('walk_in') or {}; print(900 if w.get('enabled') else 600)" "$CFG")"
+    trace_one() {
+        local M=$1 H=$2 N=$3 HC K DONE=1
+        HC="$(awk -v h="$H" 'BEGIN{printf "%02d", int(h * 100 + 0.5)}')"
+        local T="${TR_EVAL}/model_${M}_h${HC}cm_seed{env}_side"
+        for K in $(seq 1 "$N"); do
+            local D="${T/\{env\}/$K}"
+            { [ -s "$D/trace.jsonl" ] && [ -s "$D/mirror_check.json" ]; } || DONE=0
+        done
+        if [ "$DONE" = 1 ]; then echo "SKIP model_${M} ${HC} cm (${N} robots)"; return 0; fi
+        for K in $(seq 1 "$N"); do rm -rf "${T/\{env\}/$K}"; done
+        mkdir -p "$TR_EVAL"
+        # A replay takes 1-3 min; 15 min means it hangs: stop it in the container too.
+        timeout 900 docker exec -i --env UNITREE_RL_LAB_ROOT=/workspace/unitree_rl_lab --workdir /workspace/IEA_G1 "$TR_CONTAINER" /workspace/isaaclab/isaaclab.sh -p simulation/isaac_lab/g1_stairs/scripts/replay.py --task Unitree-IEA-G1-29dof-Stairs-Footsteps-v0 --trace-only --symmetry "$TR_SYM" --view side --output_dir "/workspace/IEA_G1/$T" --video_length "${TR_LEN:-600}" --seed 1 --num_envs "$N" --checkpoint "${TR_TRAIN}/model_${M}.pt" --resolved_config "/workspace/IEA_G1/${TR_CFG}" --riser_height_override "$H" --project_commit "$TR_COMMIT" --isaaclab_commit 3c6e67bb5c7ada942a6d1884ab69338f57596f77 --unitree_rl_commit 4960b84732b0c2ec593dccbfe963fda1bcd7b1e3 --unitree_diff_sha256 54a60bd3ed9de27514530c82936cb43e6b1c5074fee173e81ee271b7ca238b1f --headless --device cuda:0 </dev/null > "/tmp/rv_${M}_${HC}.log" 2>&1 \
+            || docker exec "$TR_CONTAINER" pkill -9 -f "model_${M}_h${HC}cm_seed" >/dev/null 2>&1 || true
+        for K in $(seq 1 "$N"); do
+            local D="${T/\{env\}/$K}"
+            if ! { [ -s "$D/trace.jsonl" ] && [ -s "$D/mirror_check.json" ]; }; then
+                echo "FAIL model_${M} ${HC} cm (log /tmp/rv_${M}_${HC}.log)"; return 0
+            fi
+        done
+        echo "PASS model_${M} ${HC} cm (${N} robots)"
+    }
+    export -f trace_one
+
+    local START=$SECONDS
+    echo "Run $RUN_ID: $(wc -l < "$JOBS") replays, $(awk '{n+=$3} END{print n}' "$JOBS") robots (checkpoints ${CKPTS[*]}; heights ${HEIGHTS} m), ${PARALLEL} at a time -> $EVAL"
+    xargs -P "$PARALLEL" -L 1 bash -c 'trace_one "$@"' _ < "$JOBS" | tee /tmp/simctl_traces.log
+    echo "Replays done in $(( (SECONDS - START) / 60 )) min $(( (SECONDS - START) % 60 )) s."
+    if grep -q "^FAIL" /tmp/simctl_traces.log; then
+        echo "Some replays failed (listed above). Run the same command again: finished ones are skipped." >&2
+        exit 1
+    fi
+    python3 simulation/isaac_lab/g1_stairs/scripts/trace_report.py "$EVAL" --seeds > "$EVAL/report.txt" || true
+    python3 simulation/isaac_lab/g1_stairs/scripts/trace_report.py "$EVAL" || true
+    local CON TGZ="$HOME/${NAME}_${RUN_ID}.tgz"
+    CON="$(find experiments/g1_stairs -path "*${RUN_ID}*" -name console.log | sed -n 1p)"
+    tar czf "$TGZ" -C "$EVAL" . ${CON:+-C "$PWD" "$CON"}
+    echo
+    echo "Tarball: $TGZ"
+    echo "Copy:    scp aws-g1-training:${TGZ} \$HOME\\Downloads\\"
+}
+
+cmd_video() {
+    local VIDEO_USAGE="Usage: simctl video <checkpoint> [--height <m>] [--seed <n>] [--trace-only] [--markers] [--residual-gate <fade_s>] [--speed <m/s>] [--raw-teacher] [--ramp <s>] [--raw-start <s>] [--dr friction,mass,push,noise] [--dr-scale <0-1>] [--steps <n>]"
+    if [ $# -lt 1 ]; then
+        echo "$VIDEO_USAGE"
+        exit 1
+    fi
+
+    CHECKPOINT="$1"
+    shift
+    HEIGHT=""
+    SEED=42
+    SEED_SUFFIX=""
+    TRACE_MODE="--trace"
+    MARKERS_OPTION=""
+    MARKERS_SUFFIX=""
+    GATE=""
+    GATE_SUFFIX=""
+    SPEED=""
+    SPEED_SUFFIX=""
+    RAW=""
+    RAMP=""
+    RAW_START=""
+    PROBE_SUFFIX=""
+    # Patch 100: videos show the nominal world (no randomisation) unless --dr
+    # lists factors, so a pushed robot is never mistaken for normal behaviour.
+    DR=""
+    DR_SCALE=""
+    STEPS=""
+
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --dr)
+                [ $# -ge 2 ] || { echo "$VIDEO_USAGE"; exit 1; }
+                DR="$2"
+                PROBE_SUFFIX="${PROBE_SUFFIX}_dr-${2//,/-}"
+                shift 2
+                ;;
+            --steps)
+                # Patch 105: staircase with n steps (training uses 3), 1-12.
+                if [ $# -lt 2 ] || ! [[ "$2" =~ ^[0-9]+$ ]] || [ "$2" -lt 1 ] || [ "$2" -gt 12 ]; then
+                    echo "--steps takes a whole number from 1 to 12"
+                    exit 1
+                fi
+                STEPS="$2"
+                PROBE_SUFFIX="${PROBE_SUFFIX}_steps$2"
+                shift 2
+                ;;
+            --dr-scale)
+                [ $# -ge 2 ] || { echo "$VIDEO_USAGE"; exit 1; }
+                DR_SCALE="$2"
+                PROBE_SUFFIX="${PROBE_SUFFIX}_s${2/./p}"
+                shift 2
+                ;;
+            --height)
+                [ $# -ge 2 ] || { echo "$VIDEO_USAGE"; exit 1; }
+                HEIGHT="$2"
+                shift 2
+                ;;
+            --seed)
+                if [ $# -lt 2 ] || ! [[ "$2" =~ ^[0-9]+$ ]]; then
+                    echo "Seed must be a non-negative integer"
+                    exit 1
+                fi
+                SEED="$2"
+                # Seeded runs get their own output folder.
+                SEED_SUFFIX="_seed${SEED}"
+                shift 2
+                ;;
+            --trace-only)
+                TRACE_MODE="--trace-only"
+                shift
+                ;;
+            --markers)
+                # Footstep targets and contact-force bars drawn into the video.
+                MARKERS_OPTION="--markers"
+                MARKERS_SUFFIX="_markers"
+                shift
+                ;;
+            --residual-gate)
+                # Residual on stair tiles only, faded out after the climb
+                # (same probe as simctl traces --residual-gate).
+                [ $# -ge 2 ] || { echo "$VIDEO_USAGE"; exit 1; }
+                GATE="$2"
+                GATE_SUFFIX="_gate"
+                shift 2
+                ;;
+            --speed)
+                # Forward command in m/s (replays default to the run's 0.35).
+                [ $# -ge 2 ] || { echo "$VIDEO_USAGE"; exit 1; }
+                SPEED="$2"
+                SPEED_SUFFIX="_v${2/./p}"
+                shift 2
+                ;;
+            --raw-teacher)
+                RAW=1
+                PROBE_SUFFIX="${PROBE_SUFFIX}_raw"
+                shift
+                ;;
+            --raw-start)
+                [ $# -ge 2 ] || { echo "$VIDEO_USAGE"; exit 1; }
+                RAW_START="$2"
+                PROBE_SUFFIX="${PROBE_SUFFIX}_rawstart${2/./p}"
+                shift 2
+                ;;
+            --ramp)
+                [ $# -ge 2 ] || { echo "$VIDEO_USAGE"; exit 1; }
+                RAMP="$2"
+                PROBE_SUFFIX="${PROBE_SUFFIX}_ramp${2/./p}"
+                shift 2
+                ;;
+            *)
+                echo "$VIDEO_USAGE"
+                exit 1
+                ;;
+        esac
+    done
+
+    if [ -n "$HEIGHT" ]; then
+        if ! awk -v h="$HEIGHT" 'BEGIN {
+            exit !(h ~ /^([0-9]+([.][0-9]*)?|[.][0-9]+)$/ &&
+                   h >= 0.0 && h <= 0.20)
+        }'; then
+            echo "Height must be a number in [0.0, 0.20] metres"
+            exit 1
+        fi
+    fi
+
+    if ! [[ "$CHECKPOINT" =~ ^[0-9]+$ ]]; then
+        echo "Checkpoint must be an integer, for example: 800"
+        exit 1
+    fi
+
+    RUN_ID="$(current_run)"
+    TRAIN_DIR="$(resolve_train_dir)"
+    MODEL="${TRAIN_DIR}/model_${CHECKPOINT}.pt"
+
+    if [ ! -f "$MODEL" ]; then
+        echo "Checkpoint not found:"
+        echo "  $MODEL"
+        exit 1
+    fi
+
+    ensure_container_running
+
+    # 12 s of video for the trained 3 steps, about 1 s more per extra step.
+    VIDEO_LENGTH=600
+    FOLLOW=""
+    if [ -n "$STEPS" ] && [ "$STEPS" -gt 3 ]; then
+        VIDEO_LENGTH=$((600 + 50 * (STEPS - 3)))
+        FOLLOW="--follow"   # the fixed side view covers only the trained 3 steps
+    fi
+
+    HEIGHT_SUFFIX=""
+    HEIGHT_OPTION=""
+
+    if [ -n "$HEIGHT" ]; then
+        HEIGHT_CM="$(awk -v h="$HEIGHT" 'BEGIN {
+            printf "%02d", int(h * 100.0 + 0.5)
+        }')"
+        HEIGHT_SUFFIX="_h${HEIGHT_CM}cm"
+        HEIGHT_OPTION="--riser_height_override ${HEIGHT}"
+    fi
+
+    OUTPUT_DIR="/workspace/IEA_G1/experiments/g1_stairs/outputs/videos/${RUN_ID}/model_${CHECKPOINT}${HEIGHT_SUFFIX}${SEED_SUFFIX}${MARKERS_SUFFIX}${GATE_SUFFIX}${SPEED_SUFFIX}${PROBE_SUFFIX}_side"
+
+    PROJECT_COMMIT="$(git rev-parse HEAD)"
+    ISAACLAB_COMMIT="3c6e67bb5c7ada942a6d1884ab69338f57596f77"
+    UNITREE_RL_COMMIT="4960b84732b0c2ec593dccbfe963fda1bcd7b1e3"
+    UNITREE_DIFF_SHA256="54a60bd3ed9de27514530c82936cb43e6b1c5074fee173e81ee271b7ca238b1f"
+
+    CONTAINER_MODEL="${MODEL/$REPO/\/workspace\/IEA_G1}"
+
+    RESOLVED_CONFIG="${REPO}/experiments/g1_stairs/runs/${RUN_ID}/resolved_config.yaml"
+
+    if [ ! -f "$RESOLVED_CONFIG" ]; then
+        echo "Resolved config not found:"
+        echo "  $RESOLVED_CONFIG"
+        exit 1
+    fi
+
+    # Always a probe: at least the randomisation setting differs from the run.
+    local PROBE="${REPO}/experiments/g1_stairs/outputs/videos/${RUN_ID}/resolved_config_probe${GATE_SUFFIX}${SPEED_SUFFIX}${PROBE_SUFFIX}.yaml"
+    mkdir -p "$(dirname "$PROBE")"
+    python3 - "$RESOLVED_CONFIG" "$PROBE" "$GATE" "$SPEED" "$RAW" "$RAMP" "$RAW_START" "$DR" "$DR_SCALE" "$STEPS" <<'PY' || exit 1
+import sys, yaml
+cfg = yaml.safe_load(open(sys.argv[1])); gate, speed, raw, ramp, raw_start, dr, dr_scale, steps = sys.argv[3:11]
+if dr_scale and not dr:
+    sys.exit("--dr-scale needs --dr <factors>")
+if not dr:
+    if cfg.get("domain_randomization"):
+        print("Video: domain randomisation off (nominal world; add --dr to show disturbances)", file=sys.stderr)
+    cfg["domain_randomization"] = None
+else:
+    # Same factor semantics as simctl traces --dr (patch 87): exactly the listed
+    # factors, the run's friction / mass ranges kept, everything else off.
+    run = cfg.get("domain_randomization") or {}
+    d = {k: run[k] for k in ("friction_range", "mass_range_kg") if k in run}
+    names = {"friction": "friction", "mass": "mass", "push": "push", "noise": "obs_noise"}
+    for item in [x for x in dr.split(",") if x]:
+        if item not in names:
+            sys.exit("--dr takes a comma list of friction,mass,push,noise")
+        d[names[item]] = True
+    if (d.get("friction") and "friction_range" not in d) or (d.get("mass") and "mass_range_kg" not in d):
+        sys.exit("--dr friction / mass need a run trained with friction_range / mass_range_kg")
+    if dr_scale:
+        if not 0.0 < float(dr_scale) <= 1.0:
+            sys.exit("--dr-scale must be in (0, 1]")
+        d["fixed_scale"] = float(dr_scale)
+    cfg["domain_randomization"] = d
+    print(f"Video: domain randomisation {d}", file=sys.stderr)
+if steps:
+    cfg.setdefault("terrain", {})["step_count"] = int(steps)
+    print(f"Video: staircase with {int(steps)} steps (trained with 3)", file=sys.stderr)
+if gate:
+    fade = float(gate)
+    if not 0.0 < fade <= 5.0:
+        sys.exit("--residual-gate fade must be in (0, 5] s")
+    ctl = cfg.get("balance_residual_control")
+    if not isinstance(ctl, dict) or not ctl.get("enabled", False):
+        sys.exit("run has no balance_residual_control")
+    ctl["residual_gate"] = "stair_tiles"
+    ctl["residual_gate_fade_s"] = fade
+if speed:
+    v = float(speed)
+    if not 0.0 < v <= 1.0:
+        sys.exit("--speed must be in (0, 1.0] m/s")
+    cmd = cfg.get("commands")
+    if not isinstance(cmd, dict) or "forward_velocity_mps" not in cmd:
+        sys.exit("run has no commands.forward_velocity_mps")
+    print(f"Probe: forward command {cmd['forward_velocity_mps']} -> {v} m/s", file=sys.stderr)
+    cmd["forward_velocity_mps"] = [v, v]
+if raw:
+    ctl = cfg.get("balance_residual_control")
+    if not isinstance(ctl, dict):
+        sys.exit("run has no balance_residual_control")
+    print(f"Probe: teacher_symmetry {ctl.get('teacher_symmetry', 'off')} -> off (raw Unitree teacher)", file=sys.stderr)
+    ctl["teacher_symmetry"] = "off"
+if ramp:
+    r = float(ramp)
+    if not 0.0 < r <= 5.0:
+        sys.exit("--ramp must be in (0, 5] s")
+    print(f"Probe: forward command ramps from 0 over {r} s (flat replays only)", file=sys.stderr)
+    cfg.setdefault("replay", {})["command_ramp_s"] = r
+if raw_start:
+    # Patch 81: "step" = one-sided teacher until the first step lands (cap 2 s).
+    step = raw_start == "step"
+    rs = 2.0 if step else float(raw_start)
+    if not 0.0 < rs <= 2.0:
+        sys.exit("--raw-start must be in (0, 2] s or 'step'")
+    ctl = cfg.get("balance_residual_control")
+    if not isinstance(ctl, dict) or ctl.get("teacher_symmetry") != "average":
+        sys.exit("--raw-start needs balance_residual_control.teacher_symmetry average")
+    if step:
+        print("Probe: one-sided Unitree teacher (side drawn 50/50 per move) until the first step lands (max 2 s), then averaged", file=sys.stderr)
+    else:
+        print(f"Probe: one-sided Unitree teacher (side drawn 50/50 per move) for the first {rs} s of each move, then averaged", file=sys.stderr)
+    ctl["teacher_start_raw_s"] = rs
+    ctl["teacher_start_until_step"] = step
+yaml.safe_dump(cfg, open(sys.argv[2], "w"), sort_keys=False)
+PY
+    RESOLVED_CONFIG="$PROBE"
+
+    CONTAINER_RESOLVED_CONFIG="${RESOLVED_CONFIG/$REPO/\/workspace\/IEA_G1}"
+
+    VIDEO_TASK="$(python3 - "$RESOLVED_CONFIG" <<'PYTASK'
+import sys
+import yaml
+
+with open(sys.argv[1], encoding="utf-8") as stream:
+    config = yaml.safe_load(stream)
+
+task = config.get("task", {}).get("id")
+allowed = {
+    "Unitree-IEA-G1-29dof-Stairs-v0",
+    "Unitree-IEA-G1-29dof-Stairs-Footsteps-v0",
+}
+if task not in allowed:
+    raise SystemExit(f"Unsupported video task: {task!r}")
+print(task)
+PYTASK
+)"
+
+    echo "========================================"
+    echo "Task:       $VIDEO_TASK"
+    echo " G1 VIDEO RECORDING"
+    echo "========================================"
+    echo "Run:        $RUN_ID"
+    echo "Checkpoint: model_${CHECKPOINT}.pt"
+    echo "View:       side"
+    echo "Seed:       $SEED"
+    echo "Mode:       ${TRACE_MODE#--}"
+    echo "Randomisation: ${DR:-off (nominal)}${DR_SCALE:+, scale $DR_SCALE}"
+    if [ -n "$HEIGHT" ]; then
+        echo "Height:     $HEIGHT m"
+    fi
+    echo
+
+    docker exec \
+      --env UNITREE_RL_LAB_ROOT=/workspace/unitree_rl_lab \
+      "$CONTAINER" \
+      bash -lc "
+cd /workspace/IEA_G1
+
+/workspace/isaaclab/isaaclab.sh -p \
+  simulation/isaac_lab/g1_stairs/scripts/replay.py \
+  --task ${VIDEO_TASK} \
+  ${TRACE_MODE} \
+  ${MARKERS_OPTION} \
+  --view side \
+  --output_dir '${OUTPUT_DIR}' \
+  --video_length ${VIDEO_LENGTH} ${FOLLOW} \
+  --seed ${SEED} \
+  --num_envs 1 \
+  --checkpoint '${CONTAINER_MODEL}' \
+  --resolved_config '${CONTAINER_RESOLVED_CONFIG}' \
+  ${HEIGHT_OPTION} \
+  --project_commit '${PROJECT_COMMIT}' \
+  --isaaclab_commit '${ISAACLAB_COMMIT}' \
+  --unitree_rl_commit '${UNITREE_RL_COMMIT}' \
+  --unitree_diff_sha256 '${UNITREE_DIFF_SHA256}' \
+  --headless \
+  --device cuda:0
+"
+
+    HOST_OUTPUT="${OUTPUT_DIR/\/workspace\/IEA_G1/$REPO}"
+
+    VIDEO_FILE="$(
+        find "$HOST_OUTPUT" -type f -name '*.mp4' -print -quit 2>/dev/null || true
+    )"
+
+    if [ "$TRACE_MODE" = "--trace-only" ]; then
+        VIDEO_FILE="(trace only, no video)"
+        if [ ! -s "${HOST_OUTPUT}/trace.jsonl" ]; then
+            echo "ERROR: trace-only run produced no trace:" >&2
+            echo "  ${HOST_OUTPUT}/trace.jsonl" >&2
+            exit 1
+        fi
+    elif [ -z "$VIDEO_FILE" ]; then
+        echo "ERROR: video command exited without producing an MP4:" >&2
+        echo "  $HOST_OUTPUT" >&2
+        exit 1
+    fi
+
+    METADATA_FILE="${HOST_OUTPUT}/metadata.json"
+    if [ ! -f "$METADATA_FILE" ]; then
+        echo "ERROR: video metadata is missing:" >&2
+        echo "  $METADATA_FILE" >&2
+        exit 1
+    fi
+
+    python3 - "$METADATA_FILE" <<'PY'
+import json
+import sys
+from pathlib import Path
+
+path = Path(sys.argv[1])
+data = json.loads(path.read_text(encoding="utf-8"))
+if data.get("completed") is not True:
+    raise SystemExit(f"video metadata is not complete: {path}")
+if int(data.get("completed_steps", 0)) <= 0:
+    raise SystemExit(f"video metadata has no completed steps: {path}")
+PY
+
+    echo
+    echo "Video output:"
+    echo "  $VIDEO_FILE"
+    echo "Trace:"
+    echo "  ${HOST_OUTPUT}/trace.jsonl"
+}
+
+
+cmd_info() {
+    RUN_ID="$(current_run)"
+
+    echo "Current run:"
+    echo "  $RUN_ID"
+    echo
+    echo "Run directory:"
+    echo "  ${RUN_ROOT}/${RUN_ID}"
+    echo
+    echo "Launcher log:"
+    echo "  ${LAUNCHER_LOG_DIR}/${RUN_ID}_launcher.log"
+    echo
+    echo "Project commit:"
+    git rev-parse HEAD
+    echo
+    echo "Git status:"
+    if [ -z "$(git status --porcelain)" ]; then
+        echo "  clean"
+    else
+        git status --short
+    fi
+}
+
+case "${1:-help}" in
+    train)
+        shift
+        cmd_train "$@"
+        ;;
+    stop)
+        cmd_stop
+        ;;
+    status)
+        shift
+        cmd_status "$@"
+        ;;
+    runs)
+        cmd_runs
+        ;;
+    use)
+        shift
+        cmd_use "$@"
+        ;;
+    tensorboard)
+        shift
+        cmd_tensorboard "$@"
+        ;;
+    video)
+        shift
+        cmd_video "$@"
+        ;;
+    traces)
+        shift
+        cmd_traces "$@"
+        ;;
+    showcase)
+        shift
+        cmd_showcase "$@"
+        ;;
+    info)
+        cmd_info
+        ;;
+    help|-h|--help)
+        usage
+        ;;
+    *)
+        echo "Unknown command: $1"
+        echo
+        usage
+        exit 1
+        ;;
+esac
