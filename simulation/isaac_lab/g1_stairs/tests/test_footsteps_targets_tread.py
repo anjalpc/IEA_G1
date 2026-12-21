@@ -31,11 +31,16 @@ class TreadTests(unittest.TestCase):
         self.assertEqual(qualified_tread_mask(**x).tolist(),[[False,False]])
 
     def test_centre_on_tread_passes_only_lenient_check(self):
-        # Tread 1 spans [1.0, 1.25]; sole [1.02, 1.20] would pass both,
-        # sole [0.98, 1.16] (heel over the riser edge, centre 1.07) only lenient.
-        x=self.setup();x['sole_bounds'][0,0,0:2]=torch.tensor([.98,1.16])
+        # Tread 1 spans [1.0, 1.25]. Heel 0.5 cm over the front edge: only the
+        # lenient (training) check accepts it, which allows up to
+        # TREAD_HEEL_OVERHANG_M = 1 cm (patch 38; it was 3 cm before).
+        x=self.setup();x['sole_bounds'][0,0,0:2]=torch.tensor([.995,1.175])
         self.assertEqual(qualified_tread_mask(**x).tolist(),[[False,False]])
         self.assertEqual(qualified_tread_mask(**x,full_sole=False).tolist(),[[True,False]])
+
+    def test_lenient_check_rejects_heel_beyond_the_overhang_limit(self):
+        x=self.setup();x['sole_bounds'][0,0,0:2]=torch.tensor([.98,1.16])   # heel 2 cm over
+        self.assertEqual(qualified_tread_mask(**x,full_sole=False).tolist(),[[False,False]])
 
     def test_landing_toe_clearance_on_treads_and_at_the_stop(self):
         # Patch 98: toe 2.5 cm before riser 2 (tread 1) and before riser 1 (stop)

@@ -28,7 +28,7 @@ class CapNoiseTests(unittest.TestCase):
     def test_cap_then_symmetrise(self):
         p = _Scalar([0.2, 0.3, 4.0])
         old, new = cap_action_noise_std(p, 0.5, self.partner)
-        self.assertEqual(old, [0.2, 0.3, 4.0])
+        self.assertTrue(torch.allclose(torch.tensor(old), torch.tensor([0.2, 0.3, 4.0])))
         self.assertTrue(torch.allclose(p.std, torch.tensor([0.25, 0.25, 0.5])))
         self.assertTrue(torch.allclose(torch.tensor(new), p.std.detach()))
 
