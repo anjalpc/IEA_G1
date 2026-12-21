@@ -25,11 +25,38 @@ from simulation.isaac_lab.g1_stairs.contracts import (
 from simulation.isaac_lab.g1_stairs.evaluation.stair_diagnostics import (
     NamedTensorStatsAccumulator,
 )
-from simulation.isaac_lab.g1_stairs.reward_math import tread_containment_score
 from simulation.isaac_lab.g1_stairs.terrain_state import (
     riser_height_per_env,
     stair_cfg,
 )
+
+
+def tread_containment_score(
+    rear_x_m: torch.Tensor,
+    front_x_m: torch.Tensor,
+    *,
+    riser_x_m: float,
+    tread_depth_m: float,
+    margin_m: float,
+) -> torch.Tensor:
+    """Smooth [0, 1] score for keeping the complete foot inside a tread."""
+
+    if tread_depth_m <= 0.0:
+        raise ValueError("tread_depth_m must be positive")
+    if margin_m <= 0.0 or 2.0 * margin_m >= tread_depth_m:
+        raise ValueError("margin_m must be positive and smaller than half the tread")
+
+    rear_score = (
+        (rear_x_m - float(riser_x_m)) / float(margin_m)
+    ).clamp(0.0, 1.0)
+    front_score = (
+        (
+            float(riser_x_m + tread_depth_m)
+            - front_x_m
+        )
+        / float(margin_m)
+    ).clamp(0.0, 1.0)
+    return rear_score * front_score
 
 
 STAIR_DIAGNOSTIC_NAMES = (

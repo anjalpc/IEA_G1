@@ -112,38 +112,25 @@ class RewardRuntimeTests(unittest.TestCase):
             and specialist.get("enabled", False)
         )
 
-    def test_geometry_locomotion_rewards_exist_in_runtime_catalog(self):
+    def test_footstep_configs_only_activate_catalogue_terms(self):
         root = Path(__file__).resolve().parents[4]
-        resolved, _ = resolve_config(
-            root / (
-                "simulation/isaac_lab/g1_stairs/tests/fixtures/configs/"
-                "geometry_locomotion_v01_t0.yaml"
-            )
-        )
-        materialize_legacy_reward_config(resolved)
-        active = set(active_reward_weights(resolved))
-
         source = (
             root / "simulation/isaac_lab/g1_stairs/env_cfg.py"
         ).read_text(encoding="utf-8")
-        tree = ast.parse(source)
         catalog = set()
-        for node in tree.body:
-            if not (
-                isinstance(node, ast.ClassDef)
-                and node.name == "StairRewardsCfg"
-            ):
-                continue
-            for statement in node.body:
-                if isinstance(statement, ast.Assign):
-                    for target in statement.targets:
-                        if isinstance(target, ast.Name):
-                            catalog.add(target.id)
-                elif isinstance(statement, ast.AnnAssign):
-                    if isinstance(statement.target, ast.Name):
-                        catalog.add(statement.target.id)
-
-        self.assertEqual(active - catalog, set())
+        for node in ast.parse(source).body:
+            if isinstance(node, ast.ClassDef) and node.name == "FootstepRewardsCfg":
+                for statement in node.body:
+                    if isinstance(statement, ast.Assign):
+                        catalog.update(
+                            t.id for t in statement.targets if isinstance(t, ast.Name)
+                        )
+        self.assertTrue(catalog)
+        for config in sorted((root / "experiments/g1_stairs/configs").glob("footstep_*.yaml")):
+            resolved, _ = resolve_config(config)
+            experiment = resolved["reward_experiment"]
+            stage = experiment["rewards"]["stage_plan"][experiment["active_stage"]]
+            self.assertEqual(set(stage) - catalog, set(), msg=config.name)
 
     def test_specialist_smoke_resolves_exact_foundation_rewards(self):
         root = Path(__file__).resolve().parents[4]
@@ -861,8 +848,8 @@ class FootStumbleThresholdOverrideTests(unittest.TestCase):
         from types import SimpleNamespace
         from simulation.isaac_lab.g1_stairs.reward_runtime import _apply_reward_parameter_overrides
         source = (Path(__file__).resolve().parents[1] / "env_cfg.py").read_text()
-        block = source[source.index("self.foot_stumble = RewTerm("):]
-        self.assertIn('"horizontal_threshold_n": None', block[:block.index("self.residual_magnitude")])
+        block = source[source.index("    foot_stumble = RewTerm("):]
+        self.assertIn('"horizontal_threshold_n": None', block[:block.index("    residual_magnitude = ")])
         term = SimpleNamespace(params={"sensor_cfg": object(), "horizontal_threshold_n": None})
         rewards = SimpleNamespace(foot_stumble=term)
         _apply_reward_parameter_overrides(
