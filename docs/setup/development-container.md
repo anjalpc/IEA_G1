@@ -26,14 +26,18 @@ The repository is mounted at `/workspace/IEA_G1`, so source edits on the host ar
 Run these commands inside the container:
 
 ```bash
-cd /workspace/IEA_G1
-cd ros2_ws
+cd /workspace/IEA_G1/ros2_ws
 colcon build --symlink-install
 source install/setup.bash
-cd ..
-pytest -q
+colcon test --event-handlers console_direct+
+colcon test-result --verbose
+cd /workspace/IEA_G1
 python3 simulation/mujoco/validate_config.py
 ```
+
+Use `colcon test` as the primary workstation gate. Repository-wide `pytest`
+collection includes Isaac Lab and archived experiment tests that require the
+separate AWS/Isaac environment.
 
 To build selected packages:
 
@@ -73,7 +77,7 @@ Rebuild after changing `docker/development/Dockerfile` or its overlay files:
 ./scripts/dev.sh shell --headless
 ```
 
-## Graphical MuJoCo
+## Graphical MuJoCo and RViz2
 
 On a Linux X11 host:
 
@@ -81,7 +85,33 @@ On a Linux X11 host:
 ./scripts/dev.sh shell --gui
 ```
 
-The GUI mode passes X11 authentication and GPU devices through to the container. If the host has no active `DISPLAY`, use `--headless` and follow [the simulation guide](../../simulation/mujoco/README.md) for non-visual checks.
+The GUI mode passes X11 authentication and GPU devices through to the
+container. The image includes RViz2 for navigation point-cloud, scan,
+robot-description, and TF inspection:
+
+```bash
+cd /workspace/IEA_G1/ros2_ws
+source /opt/ros/humble/setup.bash
+source install/setup.bash
+rviz2
+```
+
+Use `odom` as the fixed frame for the simulated navigation stack.
+Sensor topics use best-effort QoS, so RViz PointCloud2 and LaserScan
+displays must use Reliability Policy `Best Effort`.
+
+After changing `docker/development/Dockerfile`, rebuild the image
+before expecting RViz2 in a new container:
+
+```bash
+cd /workspace/IEA_G1
+./scripts/dev.sh build
+./scripts/dev.sh shell --gui --no-build
+```
+
+If the host has no active `DISPLAY`, use `--headless` and follow
+[the simulation guide](../../simulation/mujoco/README.md) for
+non-visual checks.
 
 ## What the image contains
 
@@ -135,3 +165,16 @@ The file is ignored by Git. Without `--proxy`, proxy variables are cleared.
 Start an already-built container with:
 
     ./scripts/dev.sh start --headless --no-build
+
+## Automatic NVIDIA image selection
+
+The launcher checks `nvidia-smi` and the Docker NVIDIA runtime. When available,
+it adds `docker-compose.gpu.yml`, selecting target `gpu` and image
+`iea_g1_dev:humble-gpu`; otherwise it selects target `cpu` and `iea_g1_dev:humble`.
+The GPU image pins its additional dependencies in `glim-gpu-packages.lock`.
+Normal build and start commands use this selection. Headless shell entry
+reuses an already-running container without changing its image or GPU access.
+GPU libraries do not change the default CPU GLIM navigation profile.
+The experimental GPU profile and replay evidence are under
+`ros2_ws/log/glim_gpu_benchmark/`; this ignored directory is local evidence,
+not a version-controlled deployment profile.

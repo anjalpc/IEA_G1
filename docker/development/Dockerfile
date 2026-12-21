@@ -1,4 +1,4 @@
-FROM ros:humble-ros-base-jammy
+FROM ros:humble-ros-base-jammy AS cpu
 
 ENV DEBIAN_FRONTEND=noninteractive
 
@@ -21,12 +21,14 @@ ENV no_proxy=${no_proxy}
 
 RUN apt-get update && apt-get install -y \
     git \
+    ripgrep \
     cmake \
     build-essential \
     python3-pip \
     python3-venv \
     python3-rosdep \
     python3-colcon-common-extensions \
+    python3-pytest \
     python3-vcstool \
     iproute2 \
     iputils-ping \
@@ -58,6 +60,8 @@ RUN python3 -m pip install --no-cache-dir \
     numpy==1.26.4 \
     onnxruntime==1.20.1 \
     PyYAML==6.0.2
+
+RUN python3 -m pip install --no-cache-dir --only-binary=:all: --no-deps pypatchworkpp==1.4.1
 
 ARG UNITREE_RL_LAB_REVISION=4960b84732b0c2ec593dccbfe963fda1bcd7b1e3
 RUN git clone --filter=blob:none --no-checkout \
@@ -132,10 +136,39 @@ ENV UNITREE_MUJOCO_BIN=/opt/unitree_mujoco/simulate/build/unitree_mujoco
 ENV UNITREE_BALANCE_CONTROLLER=/opt/unitree_rl_lab/deploy/robots/g1_29dof/build/g1_ctrl
 ENV LD_LIBRARY_PATH=/opt/mujoco/lib:/opt/unitree_robotics/lib:/opt/unitree_rl_lab/deploy/thirdparty/onnxruntime-linux-x64-1.22.0/lib
 
+# Install the validated CPU-only GLIM runtime from its official PPA.
+# Exact versions prevent a future PPA update from silently changing odometry.
+RUN apt-get update && \
+    apt-get install -y --no-install-recommends gpg && \
+    curl -fsSL \
+      https://koide3.github.io/ppa/ubuntu2204/KEY.gpg \
+      | gpg --dearmor --yes \
+        -o /usr/share/keyrings/koide3_ppa.gpg && \
+    echo \
+      "deb [signed-by=/usr/share/keyrings/koide3_ppa.gpg] https://koide3.github.io/ppa/ubuntu2204 ./" \
+      > /etc/apt/sources.list.d/koide3_ppa.list
+
+COPY glim-packages.lock /tmp/glim-packages.lock
+RUN apt-get update && \
+    xargs -r apt-get install -y --no-install-recommends \
+      < /tmp/glim-packages.lock && \
+    ldconfig && \
+    rm -rf /var/lib/apt/lists/*
+
 # Use one ROS middleware and domain in every development shell. CycloneDDS
 # avoids Fast DDS shared-memory transport problems between container shells.
-RUN apt-get update && apt-get install -y --no-install-recommends \
-      ros-humble-rmw-cyclonedds-cpp && \
+# Navigation perception reuses the upstream ROS point-cloud converter.
+# Install the captured Nav2/DWB Debian build set exactly. An unavailable
+# version must fail the image build instead of silently changing behavior.
+COPY nav2-packages.lock /tmp/nav2-packages.lock
+RUN apt-get update && \
+    xargs -r apt-get install -y --no-install-recommends \
+      < /tmp/nav2-packages.lock && \
+    apt-get install -y --no-install-recommends \
+      ros-humble-pointcloud-to-laserscan ros-humble-depth-image-proc \
+      ros-humble-rmw-cyclonedds-cpp \
+      ros-humble-topic-tools ros-humble-rviz2 \
+      ros-humble-slam-toolbox && \
     rm -rf /var/lib/apt/lists/*
 
 ENV ROS_DOMAIN_ID=42
@@ -153,7 +186,10 @@ RUN groupadd --gid ${GROUP_ID} dev && \
 RUN echo "dev ALL=(ALL) NOPASSWD:ALL" > /etc/sudoers.d/dev && \
     chmod 0440 /etc/sudoers.d/dev
 
-RUN echo "source /opt/ros/humble/setup.bash" >> /home/dev/.bashrc
+COPY iea_g1_container.bashrc /tmp/iea_g1_container.bashrc
+RUN echo "source /opt/ros/humble/setup.bash" >> /home/dev/.bashrc && \
+    cat /tmp/iea_g1_container.bashrc >> /home/dev/.bashrc && \
+    rm /tmp/iea_g1_container.bashrc
 
 # Python DDS helpers need SDK2 Python separately from the native C++ SDK.
 # Keep this late layer independent of the expensive simulator build.
@@ -171,3 +207,23 @@ USER dev
 WORKDIR /workspace/IEA_G1
 
 CMD ["bash"]
+
+FROM cpu AS gpu
+USER root
+COPY glim-gpu-packages.lock /tmp/glim-gpu-packages.lock
+RUN curl -fsSL \
+      https://developer.download.nvidia.com/compute/cuda/repos/ubuntu2204/x86_64/cuda-keyring_1.1-1_all.deb \
+      -o /tmp/cuda-keyring.deb && \
+    dpkg -i /tmp/cuda-keyring.deb && \
+    apt-get update && \
+    xargs -r apt-get install -y --no-install-recommends \
+      libgtsam-points-dev- ros-humble-glim- ros-humble-glim-ros- \
+      < /tmp/glim-gpu-packages.lock && \
+    ldconfig && \
+    rm -rf /var/lib/apt/lists/* /tmp/cuda-keyring.deb
+COPY depth-gpu-requirements.lock /tmp/depth-gpu-requirements.lock
+RUN python3 -m venv --system-site-packages /opt/iea-depth-gpu && \
+    /opt/iea-depth-gpu/bin/python -m pip install --no-cache-dir \
+      -r /tmp/depth-gpu-requirements.lock && \
+    /opt/iea-depth-gpu/bin/python -m pip check
+USER dev

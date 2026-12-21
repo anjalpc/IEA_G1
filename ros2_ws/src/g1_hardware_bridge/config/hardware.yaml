@@ -10,3 +10,10 @@ g1_hardware_bridge:
     # BrainCo order: thumb, thumb_aux, index, middle, ring, pinky.
     right_hand_neutral_target: [0.399, 0.399, 0.050, 0.050, 0.049, 0.050]
     left_hand_neutral_target: [0.400, 0.400, 0.049, 0.050, 0.049, 0.050]
+
+g1_hardware_state:
+  ros__parameters:
+    state_publish_period_s: 0.02
+    state_sample_timeout_s: 0.5
+    state_helper_restart_delay_s: 3.0
+    state_helper_restart_limit: 3

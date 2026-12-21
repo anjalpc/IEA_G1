@@ -1,0 +1,29 @@
+<?xml version="1.0"?>
+<package format="3">
+  <name>g1_navigation_perception</name>
+  <version>0.1.0</version>
+  <description>Workstation navigation perception launch and configuration.</description>
+  <maintainer email="anjal-mohammed.pothuvachola@telefonica.com">Anjal Mohammed Pothuvachola</maintainer>
+  <license>Proprietary</license>
+
+  <buildtool_depend>ament_python</buildtool_depend>
+
+  <exec_depend>launch</exec_depend>
+  <exec_depend>launch_ros</exec_depend>
+  <exec_depend>pointcloud_to_laserscan</exec_depend>
+  <exec_depend>depth_image_proc</exec_depend>
+  <exec_depend>sensor_msgs</exec_depend>
+  <exec_depend>python3-numpy</exec_depend>
+  <exec_depend>tf2_ros</exec_depend>
+  <exec_depend>rclpy</exec_depend>
+  <exec_depend>sensor_msgs_py</exec_depend>
+  <exec_depend>std_msgs</exec_depend>
+  <exec_depend>diagnostic_msgs</exec_depend>
+
+  <test_depend>python3-pytest</test_depend>
+  <test_depend>geometry_msgs</test_depend>
+
+  <export>
+    <build_type>ament_python</build_type>
+  </export>
+</package>

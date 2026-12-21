@@ -13,7 +13,12 @@ setup(
         ("share/" + package_name, ["package.xml"]),
         (
             "share/" + package_name + "/config",
-            ["config/hardware.yaml", "config/camera.yaml"],
+            [
+                "config/hardware.yaml",
+                "config/camera.yaml",
+                "config/d435i.yaml",
+                "config/d435i_depth_wifi.yaml",
+            ],
         ),
     ],
     install_requires=["setuptools"],
@@ -26,6 +31,14 @@ setup(
     entry_points={
         "console_scripts": [
             "hardware_bridge = g1_hardware_bridge.hardware_bridge_node:main",
+            (
+                "hardware_state = "
+                "g1_hardware_bridge.low_state.node:main"
+            ),
+            (
+                "physical_state_probe = "
+                "g1_hardware_bridge.state_probe.helper:main"
+            ),
             (
                 "camera_bridge = "
                 "g1_hardware_bridge.camera.node:main"

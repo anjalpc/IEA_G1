@@ -14,27 +14,66 @@ import rclpy
 from rclpy.node import Node
 from g1_robot_interfaces.bridge_server import BridgeServer
 from g1_robot_interfaces.arm_motion import validate_arm_motion
+from g1_robot_interfaces.locomotion import PlanarVelocityLimits
 from g1_robot_interfaces.validation import (
     validate_hand_name,
     validate_hand_ramp_seconds,
     validate_hand_target,
+)
+from g1_simulation_bridge.simulation_state import (
+    SimulationStateReader,
+)
+from g1_simulation_bridge.state_config import (
+    load_lidar_publisher_config,
+    load_simulation_locomotion_config,
+    load_state_publisher_config,
+)
+from g1_simulation_bridge.simulation_timing import (
+    LidarPublicationSchedule,
+    SimulationPublicationSchedule,
+)
+from g1_simulation_bridge.state_publisher import (
+    SimulationStatePublisher,
+)
+from g1_simulation_bridge.lidar_publisher import (
+    SimulationLidarPublisher,
+)
+from g1_simulation_bridge.mujoco_raycast import (
+    MuJoCoRayAdapter,
+)
+from g1_simulation_bridge.simulation_locomotion import (
+    SimulationLocomotionController,
 )
 
 
 def resolve_simulation_root(explicit_path=None):
     """Find the checkout's simulation directory or validate an override."""
     candidates = []
+
+    def add_candidate(path):
+        candidate = Path(path)
+        candidates.append(candidate)
+        candidates.append(candidate / "mujoco")
+
     if explicit_path:
-        candidates.append(Path(explicit_path))
+        add_candidate(explicit_path)
     if os.environ.get("IEA_G1_SIMULATION_ROOT"):
-        candidates.append(Path(os.environ["IEA_G1_SIMULATION_ROOT"]))
-    candidates.extend(parent / "simulation" for parent in [
-        Path.cwd(), *Path.cwd().parents,
-    ])
-    candidates.extend(parent / "simulation" for parent in Path(__file__).parents)
+        add_candidate(os.environ["IEA_G1_SIMULATION_ROOT"])
+    candidates.extend(
+        parent / "simulation" / "mujoco"
+        for parent in [Path.cwd(), *Path.cwd().parents]
+    )
+    candidates.extend(
+        parent / "simulation" / "mujoco"
+        for parent in Path(__file__).parents
+    )
     for candidate in candidates:
         resolved = candidate.expanduser().resolve()
-        if (resolved / "run_handshake_demo.py").is_file():
+        if (
+            resolved
+            / "runtime"
+            / "integrated_backend.py"
+        ).is_file():
             return resolved
     raise FileNotFoundError(
         "simulation backend not found; run from the IEA_G1 checkout or set "
@@ -44,7 +83,7 @@ def resolve_simulation_root(explicit_path=None):
 def load_backend(simulation_root):
     """Load the MuJoCo implementation behind the ROS adapter boundary."""
     sys.path.insert(0, str(simulation_root))
-    from run_handshake_demo import IntegratedG1Backend, SimulationControls
+    from runtime.integrated_backend import IntegratedG1Backend, SimulationControls
     return SimulationControls, IntegratedG1Backend
 
 
@@ -146,6 +185,118 @@ class G1SimulationAdapter(Node):
         self.controls.set_arm(99, "bridge:shutdown:arm_release")
 
 
+def build_lidar_publisher(
+    *,
+    node,
+    backend,
+    config,
+    geometry,
+):
+    """Build the enabled lidar runtime or preserve the disabled path."""
+    if not config.enabled:
+        return None
+
+    ray_adapter = MuJoCoRayAdapter(
+        model=backend.model,
+        data=backend.data,
+        torso_body_name=(
+            config.torso_body_name
+        ),
+        robot_root_body_name=(
+            config.robot_root_body_name
+        ),
+    )
+    schedule = LidarPublicationSchedule(
+        period_seconds=config.period_seconds,
+    )
+    return SimulationLidarPublisher(
+        node=node,
+        ray_adapter=ray_adapter,
+        schedule=schedule,
+        geometry=geometry,
+        directions_sensor=(
+            geometry.integration_ray_directions()
+        ),
+        frame_id=config.frame_id,
+        range_min=config.range_min,
+        range_max=config.range_max,
+    )
+
+
+
+def build_simulation_locomotion(
+    *,
+    node,
+    backend,
+    config,
+    carrier_type,
+):
+    """Build the explicitly enabled planar carrier runtime."""
+    if not config.enabled:
+        return None
+
+    carrier = carrier_type(
+        mujoco=backend.mujoco,
+        model=backend.model,
+        data=backend.data,
+        harness=backend.harness,
+        command_timeout_seconds=(
+            config.command_timeout_seconds
+        ),
+        max_forward_mps=config.max_forward_mps,
+        max_lateral_mps=config.max_lateral_mps,
+        max_yaw_rate_rps=config.max_yaw_rate_rps,
+        allow_lateral=config.allow_lateral,
+        joint_name=config.joint_name,
+    )
+    return SimulationLocomotionController(
+        node=node,
+        carrier=carrier,
+        data=backend.data,
+        velocity_limits=PlanarVelocityLimits(
+            forward_mps=config.max_forward_mps,
+            lateral_mps=config.max_lateral_mps,
+            yaw_rate_rps=config.max_yaw_rate_rps,
+        ),
+        allow_lateral=config.allow_lateral,
+    )
+
+def advance_simulation(
+    *,
+    backend,
+    state_publisher,
+    substeps,
+    lidar_publisher=None,
+    locomotion_controller=None,
+):
+    """Advance physics and publish after every completed step."""
+
+    if (
+        isinstance(substeps, bool)
+        or not isinstance(substeps, int)
+        or substeps <= 0
+    ):
+        raise ValueError(
+            "substeps must be a positive integer"
+        )
+
+    for _ in range(substeps):
+        backend.step()
+        simulation_time = float(
+            backend.data.time
+        )
+        if locomotion_controller is not None:
+            locomotion_controller.after_step()
+        state_publisher.after_step(
+            data=backend.data,
+            simulation_time=simulation_time,
+        )
+        if lidar_publisher is not None:
+            lidar_publisher.after_step(
+                simulation_time=simulation_time,
+            )
+
+
 def parse_args(args=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--headless", action="store_true")
@@ -168,8 +319,62 @@ def main(args=None):
         print("VALID: backend-neutral arm and hand operations")
         return 0
 
+    import mujoco
+
     rclpy.init(args=ros_args)
     node = G1SimulationAdapter(controls)
+    state_config = load_state_publisher_config(node)
+    lidar_config = load_lidar_publisher_config(
+        node
+    )
+    locomotion_config = (
+        load_simulation_locomotion_config(node)
+    )
+    state_publisher = SimulationStatePublisher(
+        node=node,
+        state_reader=SimulationStateReader(
+            mujoco=mujoco,
+            model=backend.model,
+        ),
+        schedule=SimulationPublicationSchedule(
+            state_period_seconds=(
+                state_config.state_period_seconds
+            ),
+        ),
+        imu_frame_id=state_config.imu_frame_id,
+        odom_frame_id=state_config.odom_frame_id,
+        child_frame_id=state_config.child_frame_id,
+        covariance_variance=(
+            state_config.covariance_variance
+        ),
+    )
+
+    lidar_geometry = None
+    if lidar_config.enabled:
+        from navigation import lidar_geometry
+
+    lidar_publisher = build_lidar_publisher(
+        node=node,
+        backend=backend,
+        config=lidar_config,
+        geometry=lidar_geometry,
+    )
+
+    carrier_type = None
+    if locomotion_config.enabled:
+        from navigation.mujoco_planar_carrier import (
+            MuJoCoPlanarCarrier,
+        )
+        carrier_type = MuJoCoPlanarCarrier
+
+    locomotion_controller = (
+        build_simulation_locomotion(
+            node=node,
+            backend=backend,
+            config=locomotion_config,
+            carrier_type=carrier_type,
+        )
+    )
     interrupted = False
 
     def stop(_signum, _frame):
@@ -183,8 +388,13 @@ def main(args=None):
     def frame():
         if rclpy.ok():
             rclpy.spin_once(node, timeout_sec=0.0)
-        for _ in range(substeps):
-            backend.step()
+        advance_simulation(
+            backend=backend,
+            state_publisher=state_publisher,
+            substeps=substeps,
+            lidar_publisher=lidar_publisher,
+            locomotion_controller=locomotion_controller,
+        )
 
     try:
         if parsed.headless:
@@ -207,6 +417,8 @@ def main(args=None):
                     if remaining > 0.0:
                         time.sleep(remaining)
     finally:
+        if locomotion_controller is not None:
+            locomotion_controller.stop()
         node.safe_reset()
         for _ in range(substeps):
             backend.step()
