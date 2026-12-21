@@ -31,7 +31,7 @@ def register_footsteps() -> None:
         return
     gym.register(
         id=FOOTSTEP_TASK_ID,
-        entry_point="isaac_lab.g1_stairs.footstep_env:FootstepManagerBasedRLEnv",
+        entry_point="isaac_lab.g1_stairs.footsteps.env:FootstepManagerBasedRLEnv",
         disable_env_checker=True,
         kwargs={
             "env_cfg_entry_point": "isaac_lab.g1_stairs.env_cfg:FootstepEnvCfg",
@@ -47,7 +47,7 @@ def register_flat_footsteps() -> None:
         return
     gym.register(
         id=FLAT_FOOTSTEP_TASK_ID,
-        entry_point="isaac_lab.g1_stairs.footstep_env:FootstepManagerBasedRLEnv",
+        entry_point="isaac_lab.g1_stairs.footsteps.env:FootstepManagerBasedRLEnv",
         disable_env_checker=True,
         kwargs={
             "env_cfg_entry_point": "isaac_lab.g1_stairs.env_cfg:FlatFootstepEnvCfg",

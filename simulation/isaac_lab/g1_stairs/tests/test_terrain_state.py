@@ -6,7 +6,7 @@ try:
 except ImportError:  # pragma: no cover
     torch = None
 
-from simulation.isaac_lab.g1_stairs.terrain_state import riser_height_per_env
+from simulation.isaac_lab.g1_stairs.terrain.state import riser_height_per_env
 
 
 @unittest.skipIf(torch is None, "torch is unavailable")

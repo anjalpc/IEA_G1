@@ -1,0 +1,475 @@
+"""Tests for machine-readable RL metrics."""
+
+import csv
+from pathlib import Path
+import tempfile
+import unittest
+
+from simulation.isaac_lab.g1_stairs.training.metrics_writer import RunMetricsWriter
+from simulation.isaac_lab.g1_stairs.footsteps.sole import resolve_available_body_indices
+from simulation.isaac_lab.g1_stairs.training.metrics import (
+    POSTURE_DIAGNOSTIC_NAMES,
+    STAIR_DIAGNOSTIC_NAMES,
+    recover_raw_reward_step,
+)
+from simulation.isaac_lab.g1_stairs.training.stats import NamedTensorStatsAccumulator
+
+
+class MetricsTest(unittest.TestCase):
+
+    def test_stair_diagnostics_are_the_physical_set(self):
+        self.assertEqual(len(STAIR_DIAGNOSTIC_NAMES), 19)
+        self.assertEqual(len(STAIR_DIAGNOSTIC_NAMES), len(set(STAIR_DIAGNOSTIC_NAMES)))
+        for legacy in ("motion_phase", "phase0_", "swing_", "support_lock", "body_advance"):
+            self.assertFalse([n for n in STAIR_DIAGNOSTIC_NAMES if legacy in n], msg=legacy)
+
+    def test_posture_diagnostics_cover_arm_default_error_and_action(self):
+        expected = {
+            "posture_joint_pos_rad_left_shoulder_pitch",
+            "posture_joint_default_rad_left_shoulder_pitch",
+            "posture_joint_error_rad_left_shoulder_pitch",
+            "posture_joint_vel_radps_left_shoulder_pitch",
+            "posture_policy_action_left_shoulder_pitch",
+            "posture_joint_pos_rad_right_elbow",
+            "posture_policy_action_right_wrist_yaw",
+            "posture_arms_error_rms_rad",
+            "posture_arms_action_rms",
+        }
+        self.assertTrue(expected.issubset(set(POSTURE_DIAGNOSTIC_NAMES)))
+        self.assertEqual(
+            len(POSTURE_DIAGNOSTIC_NAMES),
+            len(set(POSTURE_DIAGNOSTIC_NAMES)),
+        )
+
+    def test_forbidden_contact_indices_follow_runtime_sensor_inventory(self):
+        available_names = (
+            "pelvis",
+            "left_knee_link",
+            "right_knee_link",
+            "left_elbow_link",
+            "right_elbow_link",
+            "left_ankle_roll_link",
+        )
+
+        indices = resolve_available_body_indices(
+            available_names,
+            (
+                "pelvis",
+                "left_knee_link",
+                "right_knee_link",
+                "left_elbow_link",
+                "right_elbow_link",
+                "left_rubber_hand",
+                "right_rubber_hand",
+            ),
+        )
+
+        self.assertEqual(
+            indices,
+            {
+                "pelvis": 0,
+                "left_knee_link": 1,
+                "right_knee_link": 2,
+                "left_elbow_link": 3,
+                "right_elbow_link": 4,
+            },
+        )
+
+    def test_named_tensor_stats_accumulator_tracks_columns(self):
+        import torch
+
+        stats = NamedTensorStatsAccumulator(
+            ("first", "second")
+        )
+
+        stats.update(
+            torch.tensor(
+                [
+                    [1.0, 0.0],
+                    [3.0, -2.0],
+                ]
+            )
+        )
+
+        stats.update(
+            torch.tensor(
+                [
+                    [5.0, 4.0],
+                ]
+            )
+        )
+
+        snapshot = stats.snapshot()
+
+        self.assertEqual(
+            snapshot["first"]["sample_count"],
+            3,
+        )
+
+        self.assertAlmostEqual(
+            snapshot["first"]["mean"],
+            3.0,
+        )
+
+        self.assertAlmostEqual(
+            snapshot["first"]["min"],
+            1.0,
+        )
+
+        self.assertAlmostEqual(
+            snapshot["first"]["max"],
+            5.0,
+        )
+
+        self.assertAlmostEqual(
+            snapshot["second"][
+                "nonzero_fraction"
+            ],
+            2.0 / 3.0,
+        )
+
+        self.assertAlmostEqual(
+            snapshot["second"][
+                "positive_fraction"
+            ],
+            1.0 / 3.0,
+        )
+
+        self.assertAlmostEqual(
+            snapshot["second"][
+                "negative_fraction"
+            ],
+            1.0 / 3.0,
+        )
+
+        self.assertAlmostEqual(
+            snapshot["second"]["mean_abs"],
+            2.0,
+        )
+
+    def test_raw_reward_recovery_matches_isaac_step_reward_semantics(self):
+        # RewardManager._step_reward stores raw_term * weight, not the
+        # dt-scaled contribution. A raw term of 3.0 at weight 2.0 therefore
+        # appears as 6.0 regardless of the 0.02 s control step.
+        raw_step = recover_raw_reward_step(
+            6.0,
+            dt=0.02,
+            weight=2.0,
+        )
+
+        self.assertAlmostEqual(raw_step, 3.0)
+
+    def test_zero_weight_reward_raw_value_is_not_reconstructed(self):
+        class ArithmeticMustNotRun:
+            def __mul__(self, other):
+                raise AssertionError("zero-weight term was multiplied")
+
+        raw_step = recover_raw_reward_step(
+            ArithmeticMustNotRun(),
+            dt=0.02,
+            weight=0.0,
+        )
+
+        self.assertIsNone(raw_step)
+
+    def test_training_and_rewards_are_written(self):
+        with tempfile.TemporaryDirectory() as directory:
+            writer = RunMetricsWriter(
+                Path(directory),
+                "test_run",
+            )
+
+            writer.record_training_snapshot(
+                {
+                    "iteration": 10,
+                    "total_simulated_steps": 30720,
+                    "wall_time_s": 12.5,
+                    "episode_return_mean": 4.2,
+                    "policy_loss": -0.01,
+                    "custom_debug_value": 7.0,
+                },
+                {
+                    "forward_progress": {
+                        "raw": 0.4,
+                        "weight": 1.0,
+                    },
+                    "action_rate": {
+                        "raw": 0.2,
+                        "weight": -0.05,
+                    },
+                },
+            )
+
+            with writer.training_path.open(
+                encoding="utf-8"
+            ) as stream:
+                rows = list(csv.DictReader(stream))
+
+            self.assertEqual(len(rows), 1)
+            self.assertEqual(rows[0]["iteration"], "10")
+            self.assertIn(
+                "custom_debug_value",
+                rows[0]["extra_json"],
+            )
+
+            with writer.reward_path.open(
+                encoding="utf-8"
+            ) as stream:
+                rewards = list(csv.DictReader(stream))
+
+            self.assertEqual(len(rewards), 2)
+
+            action_rate = next(
+                row
+                for row in rewards
+                if row["name"] == "action_rate"
+            )
+
+            self.assertAlmostEqual(
+                float(action_rate["weighted_value"]),
+                -0.01,
+            )
+
+            writer.record_reward_diagnostics(
+                iteration=10,
+                total_simulated_steps=30720,
+                diagnostics={
+                    "action_rate": {
+                        "sample_count": 100,
+                        "mean": 0.2,
+                        "std": 0.05,
+                        "min": 0.0,
+                        "max": 0.8,
+                        "nonzero_fraction": 0.7,
+                        "positive_fraction": 0.7,
+                        "negative_fraction": 0.0,
+                        "weight": -0.05,
+                        "weighted_mean": -0.01,
+                        "weighted_abs_mean": 0.01,
+                    },
+                },
+            )
+
+            with writer.reward_diagnostic_path.open(
+                encoding="utf-8"
+            ) as stream:
+                diagnostics = list(
+                    csv.DictReader(stream)
+                )
+
+            self.assertEqual(
+                len(diagnostics),
+                1,
+            )
+            self.assertEqual(
+                diagnostics[0]["name"],
+                "action_rate",
+            )
+            self.assertEqual(
+                diagnostics[0]["sample_count"],
+                "100",
+            )
+
+            writer.record_stair_diagnostics(
+                iteration=10,
+                total_simulated_steps=30720,
+                diagnostics={
+                    "touchdown_horizontal_speed_mps": {
+                        "sample_count": 8,
+                        "mean": 0.3,
+                        "std": 0.1,
+                        "min": 0.1,
+                        "max": 0.6,
+                    },
+                },
+            )
+
+            with writer.stair_diagnostic_path.open(
+                encoding="utf-8"
+            ) as stream:
+                stair_diagnostics = list(
+                    csv.DictReader(stream)
+                )
+
+            self.assertEqual(
+                len(stair_diagnostics),
+                1,
+            )
+            self.assertEqual(
+                stair_diagnostics[0]["name"],
+                "touchdown_horizontal_speed_mps",
+            )
+
+    def test_stair_event_counts_are_written_with_explicit_zeros(self):
+        with tempfile.TemporaryDirectory() as directory:
+            writer = RunMetricsWriter(
+                Path(directory),
+                "stair_event_test",
+            )
+
+            writer.record_stair_event_counts(
+                iteration=4,
+                total_simulated_steps=12345,
+                counts={
+                    "near_riser_entry_count": 3,
+                    "left_swing_entry_count": 0,
+                    "right_swing_entry_count": 2,
+                },
+            )
+
+            with writer.stair_event_path.open(
+                encoding="utf-8"
+            ) as stream:
+                rows = list(
+                    csv.DictReader(stream)
+                )
+
+            self.assertEqual(
+                len(rows),
+                3,
+            )
+
+            by_name = {
+                row["name"]: row
+                for row in rows
+            }
+
+            self.assertEqual(
+                by_name[
+                    "left_swing_entry_count"
+                ]["count"],
+                "0",
+            )
+
+            self.assertEqual(
+                by_name[
+                    "near_riser_entry_count"
+                ]["count"],
+                "3",
+            )
+
+            self.assertEqual(
+                by_name[
+                    "right_swing_entry_count"
+                ]["count"],
+                "2",
+            )
+
+    def test_stair_episode_counts_are_written_with_explicit_zeros(self):
+        with tempfile.TemporaryDirectory() as directory:
+            writer = RunMetricsWriter(
+                Path(directory),
+                "stair_episode_test",
+            )
+
+            writer.record_stair_episode_counts(
+                iteration=7,
+                total_simulated_steps=54321,
+                counts={
+                    "episodes_finished_count": 4,
+                    "episodes_swing_count": 2,
+                    "episodes_completion_count": 0,
+                    (
+                        "terminal_physical_failure_"
+                        "after_swing_count"
+                    ): 1,
+                },
+            )
+
+            with writer.stair_episode_path.open(
+                encoding="utf-8"
+            ) as stream:
+                rows = list(
+                    csv.DictReader(stream)
+                )
+
+            self.assertEqual(
+                len(rows),
+                4,
+            )
+
+            by_name = {
+                row["name"]: row
+                for row in rows
+            }
+
+            self.assertEqual(
+                by_name[
+                    "episodes_finished_count"
+                ]["count"],
+                "4",
+            )
+
+            self.assertEqual(
+                by_name[
+                    "episodes_swing_count"
+                ]["count"],
+                "2",
+            )
+
+            self.assertEqual(
+                by_name[
+                    "episodes_completion_count"
+                ]["count"],
+                "0",
+            )
+
+            self.assertEqual(
+                by_name[
+                    (
+                        "terminal_physical_failure_"
+                        "after_swing_count"
+                    )
+                ]["count"],
+                "1",
+            )
+
+    def test_invalid_reward_does_not_write_partial_snapshot(self):
+        with tempfile.TemporaryDirectory() as directory:
+            writer = RunMetricsWriter(
+                Path(directory),
+                "atomic_snapshot_test",
+            )
+
+            with self.assertRaises(ValueError):
+                writer.record_training_snapshot(
+                    {
+                        "iteration": 1,
+                        "total_simulated_steps": 100,
+                        "wall_time_s": 1.0,
+                    },
+                    {
+                        "invalid_reward": {
+                            "raw": float("nan"),
+                            "weight": 1.0,
+                        },
+                    },
+                )
+
+            self.assertFalse(writer.training_path.exists())
+            self.assertFalse(writer.reward_path.exists())
+
+    def test_nonfinite_metric_is_rejected(self):
+        with tempfile.TemporaryDirectory() as directory:
+            writer = RunMetricsWriter(
+                Path(directory),
+                "invalid_test",
+            )
+
+            with self.assertRaises(ValueError):
+                writer.record_training_snapshot(
+                    {
+                        "iteration": 1,
+                        "total_simulated_steps": 100,
+                        "wall_time_s": float("nan"),
+                    },
+                    {},
+                )
+
+            self.assertFalse(writer.training_path.exists())
+            self.assertFalse(writer.reward_path.exists())
+
+
+if __name__ == "__main__":
+    unittest.main()
+

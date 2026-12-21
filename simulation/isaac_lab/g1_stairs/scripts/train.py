@@ -1,0 +1,814 @@
+#!/usr/bin/env python3
+"""Train the registered G1 stair task with structured metrics."""
+
+from __future__ import annotations
+
+import argparse
+import inspect
+import os
+from pathlib import Path
+import shutil
+import sys
+
+from isaaclab.app import AppLauncher
+
+
+UNITREE_RL_ROOT = Path(os.environ["UNITREE_RL_LAB_ROOT"])
+RSL_RL_SCRIPTS = UNITREE_RL_ROOT / "scripts" / "rsl_rl"
+sys.path.insert(0, str(RSL_RL_SCRIPTS))
+import cli_args  # noqa: E402
+
+parser = argparse.ArgumentParser()
+parser.add_argument("--num_envs", type=int)
+parser.add_argument("--task", required=True)
+parser.add_argument("--seed", type=int, default=42)
+parser.add_argument("--max_iterations", type=int)
+cli_args.add_rsl_rl_args(parser)
+AppLauncher.add_app_launcher_args(parser)
+args = parser.parse_args()
+
+app_launcher = AppLauncher(args)
+simulation_app = app_launcher.app
+
+
+def main() -> None:
+    import gymnasium as gym
+    import rsl_rl.runners.on_policy_runner as on_policy_runner_module
+    from rsl_rl.runners import OnPolicyRunner
+
+    import unitree_rl_lab.tasks  # noqa: F401
+    import simulation.isaac_lab.g1_stairs.register  # noqa: F401
+
+    from isaaclab.envs import DirectMARLEnv, multi_agent_to_single_agent
+    from isaaclab.utils.io import dump_yaml
+    from isaaclab_rl.rsl_rl import RslRlVecEnvWrapper
+    from unitree_rl_lab.utils.export_deploy_cfg import (
+        export_deploy_cfg as unitree_export_deploy_cfg,
+    )
+    from unitree_rl_lab.utils.parser_cfg import parse_env_cfg
+
+    from simulation.isaac_lab.g1_stairs.training.metrics import (
+        InstrumentedRslRlVecEnvWrapper,
+        MetricsOnPolicyRunnerMixin,
+    )
+
+    from simulation.isaac_lab.g1_stairs.residual.initialization import (
+        initialize_actor_from_rsl_rl_checkpoint,
+        initialize_actor_from_unitree_onnx,
+        initialize_zero_residual_actor,
+    )
+
+    metrics_dir_value = os.environ.get("IEA_G1_METRICS_DIR")
+    run_id = os.environ.get("IEA_G1_RUN_ID")
+    resolved_config_value = os.environ.get("IEA_G1_RESOLVED_CONFIG")
+    if not metrics_dir_value or not run_id or not resolved_config_value:
+        raise RuntimeError(
+            "IEA_G1_METRICS_DIR, IEA_G1_RUN_ID, and "
+            "IEA_G1_RESOLVED_CONFIG are required"
+        )
+
+    from simulation.isaac_lab.g1_stairs.register import FOOTSTEP_TASK_ID
+
+    env_cfg = parse_env_cfg(
+        args.task,
+        device=args.device,
+        num_envs=args.num_envs,
+        use_fabric=True,
+        entry_point_key="env_cfg_entry_point",
+    )
+    env_cfg.seed = args.seed
+
+    from simulation.isaac_lab.g1_stairs.training.reward_stage import (
+        apply_resolved_rewards,
+        load_resolved_config,
+    )
+
+    resolved_config = load_resolved_config(Path(resolved_config_value))
+
+    observations_cfg = resolved_config.get(
+        "observations",
+        {},
+    )
+
+    if observations_cfg.get(
+        "actor_height_scan",
+        True,
+    ) is False:
+        env_cfg.observations.policy.height_scan = None
+
+        print(
+            "[INFO] Actor height_scan: disabled",
+            flush=True,
+        )
+
+    terrain_cfg = resolved_config.get("terrain", {})
+    if "riser_heights_m" not in terrain_cfg:
+        raise ValueError("terrain.riser_heights_m is required")
+    values = terrain_cfg["riser_heights_m"]
+
+    if (
+        not isinstance(values, (list, tuple))
+        or len(values) < 1
+    ):
+        raise ValueError(
+            "terrain.riser_heights_m must contain at least one height"
+        )
+
+    riser_heights_m = tuple(float(value) for value in values)
+    if any(
+        value < 0.0 or value > 0.20
+        for value in riser_heights_m
+    ):
+        raise ValueError(
+            "terrain.riser_heights_m values must be in [0.0, 0.20]"
+        )
+
+    if any(
+        right <= left
+        for left, right in zip(
+            riser_heights_m,
+            riser_heights_m[1:],
+        )
+    ):
+        raise ValueError(
+            "terrain.riser_heights_m must be strictly increasing"
+        )
+
+    terrain_generator = (
+        env_cfg.scene.terrain.terrain_generator
+    )
+    stair_cfg = (
+        terrain_generator
+        .sub_terrains["three_step_ascent"]
+    )
+
+    terrain_generator.num_rows = len(riser_heights_m)
+    stair_cfg.riser_heights = riser_heights_m
+    stair_cfg.difficulty_bins = len(riser_heights_m)
+
+    curriculum_cfg = terrain_cfg.get("curriculum", {})
+    if curriculum_cfg is None:
+        curriculum_cfg = {}
+    if not isinstance(curriculum_cfg, dict):
+        raise ValueError("terrain.curriculum must be a mapping")
+
+    # The only curriculum is clean_climb; enabled and type go together.
+    clean_climb = bool(curriculum_cfg.get("enabled", False))
+    if clean_climb != (curriculum_cfg.get("type") == "clean_climb"):
+        raise ValueError(
+            "terrain.curriculum needs enabled: true with type: clean_climb"
+        )
+    if clean_climb:
+        # Patch 57: per-env clean-climb curriculum with fixed role shares
+        # (curriculums.clean_climb_levels). The clean-climb events
+        # come from the rolling gait clock.
+        if not (resolved_config.get("footstep_clock") or {}).get(
+            "enabled", False
+        ):
+            raise ValueError(
+                "terrain.curriculum.type clean_climb needs footstep_clock"
+            )
+        from isaaclab.managers import CurriculumTermCfg
+        from simulation.isaac_lab.g1_stairs.mdp import curriculums
+
+        clean_params = curriculums.validate_clean_climb_cfg(
+            curriculum_cfg, riser_heights_m
+        )
+        terrain_generator.curriculum = True
+        # Levels are set by the term at the first reset.
+        env_cfg.scene.terrain.max_init_terrain_level = 0
+        env_cfg.curriculum.terrain_levels = CurriculumTermCfg(
+            func=curriculums.clean_climb_levels,
+            params=clean_params,
+        )
+    else:
+        terrain_generator.curriculum = (
+            len(riser_heights_m) > 1
+        )
+        env_cfg.scene.terrain.max_init_terrain_level = (
+            len(riser_heights_m) - 1
+        )
+
+    print(
+        "[INFO] Exact training riser heights m:",
+        riser_heights_m,
+        flush=True,
+    )
+    if clean_climb:
+        print(
+            "[INFO] Clean-climb curriculum (roles flat/review/frontier "
+            "1/1/2 of 4):",
+            env_cfg.curriculum.terrain_levels.params,
+            flush=True,
+        )
+    print(
+        "[INFO] Stair difficulty_bins:",
+        stair_cfg.difficulty_bins,
+        flush=True,
+    )
+
+    if "step_count" in terrain_cfg:
+        step_count = int(terrain_cfg["step_count"])
+
+        if not 1 <= step_count <= 3:
+            raise ValueError(
+                "terrain.step_count must be between 1 and 3"
+            )
+
+        stair_cfg = (
+            env_cfg.scene.terrain.terrain_generator
+            .sub_terrains["three_step_ascent"]
+        )
+        stair_cfg.step_count = step_count
+
+        print(
+            "[INFO] Stair step_count:",
+            step_count,
+            flush=True,
+        )
+
+    if "tread_depth_m" in terrain_cfg:
+        tread_depth_m = float(
+            terrain_cfg["tread_depth_m"]
+        )
+
+        if not 0.15 <= tread_depth_m <= 0.40:
+            raise ValueError(
+                "terrain.tread_depth_m must be "
+                "in [0.15, 0.40]"
+            )
+
+        stair_cfg = (
+            env_cfg.scene.terrain.terrain_generator
+            .sub_terrains["three_step_ascent"]
+        )
+
+        stair_cfg.tread_depth = (
+            tread_depth_m
+        )
+
+        print(
+            "[INFO] Stair tread_depth_m:",
+            tread_depth_m,
+            flush=True,
+        )
+
+    command_cfg = resolved_config.get("command", {})
+    if "forward_velocity_mps" in command_cfg:
+        forward_velocity_mps = float(
+            command_cfg["forward_velocity_mps"]
+        )
+
+        if not 0.0 <= forward_velocity_mps <= 0.50:
+            raise ValueError(
+                "command.forward_velocity_mps must be in [0.0, 0.50]"
+            )
+
+        env_cfg.commands.base_velocity.ranges.lin_vel_x = (
+            forward_velocity_mps,
+            forward_velocity_mps,
+        )
+
+        print(
+            "[INFO] Forward command m/s:",
+            forward_velocity_mps,
+            flush=True,
+        )
+
+    if "terrain_split" in command_cfg:
+        from simulation.isaac_lab.g1_stairs.footsteps.mixing import validate_terrain_split
+        from simulation.isaac_lab.g1_stairs.mdp.commands import build_terrain_split_command_cfg
+
+        split = validate_terrain_split(command_cfg["terrain_split"])
+        env_cfg.commands.base_velocity = build_terrain_split_command_cfg(
+            env_cfg.commands.base_velocity, split,
+        )
+        print("[INFO] Terrain-split velocity command:", split, flush=True)
+
+    from simulation.isaac_lab.g1_stairs.footsteps.clock import validate_clock_cfg
+
+    footstep_clock = validate_clock_cfg(resolved_config.get("footstep_clock"))
+    if footstep_clock is not None:
+        if not hasattr(env_cfg, "footstep_clock"):
+            raise RuntimeError("footstep_clock requires a footstep task")
+        env_cfg.footstep_clock = footstep_clock
+        print("[INFO] Footstep gait clock:", footstep_clock, flush=True)
+
+    from simulation.isaac_lab.g1_stairs.mdp.events import (
+        apply_domain_randomization,
+        validate_domain_cfg,
+    )
+    domain = validate_domain_cfg(resolved_config.get("domain_randomization"))
+    apply_domain_randomization(env_cfg, domain)
+    if domain is not None:
+        print("[INFO] Domain randomisation:", domain, flush=True)
+
+    if args.task == FOOTSTEP_TASK_ID:
+        required = {
+            "footstep_acquisition",
+            "footstep_target_progress",
+            "footstep_clearance_progress",
+            "footstep_failure_termination",
+            "footstep_stall_termination",
+            "upright",
+            "action_rate",
+            "dof_pos_limits",
+            "feet_slide",
+            "track_lin_vel_xy",
+            "track_ang_vel_z",
+            "alive",
+            "base_angular_velocity",
+            "joint_vel",
+            "joint_acc",
+            "energy",
+            "joint_deviation_arms",
+            "joint_deviation_waists",
+            "joint_deviation_legs",
+            "gait",
+            "undesired_contacts",
+            "flat_feet_clearance",
+            "residual_magnitude",
+        }
+        clock_stage = resolved_config.get("footstep_clock", {}).get("enabled", False)
+        if clock_stage:
+            # The clock sets the rhythm; Unitree's fixed 0.8 s gait term
+            # would fight every other cycle time. One terrain-relative swing
+            # clearance replaces Unitree's flat-only foot clearance and the
+            # once-per-tread lift credit.
+            required = (required - {"gait", "flat_feet_clearance",
+                                    "footstep_clearance_progress"}) | {
+                "clock_stance_support", "clock_swing_motion", "uncommanded_yaw",
+                "swing_clearance", "foot_stumble", "off_beat_step",
+                "landing_impact", "stance_knee_bend", "level_pitch",
+                "level_foot_yaw",
+            }
+        from simulation.isaac_lab.g1_stairs.training.reward_stage import active_reward_weights
+        expected_weights = active_reward_weights(resolved_config)
+        if set(expected_weights) != required:
+            raise RuntimeError(
+                "Footstep training reward contract mismatch: "
+                + str(sorted(set(expected_weights) ^ required))
+            )
+        heights = resolved_config["terrain"]["riser_heights_m"]
+        if clock_stage and heights == [0.0]:
+            pass  # flat clock stage: all tiles flat
+        elif len(heights) < 2 or heights[0] != 0.0:
+            # Patch 55: the 4 cm cap is lifted (4 cm passed at p54 16200);
+            # heights are added one stage at a time, the [0, 0.20] range is
+            # checked with terrain.riser_heights_m above.
+            raise RuntimeError(
+                "Footstep bootstrap must mix flat (0.0 first) with stairs"
+            )
+        if not resolved_config.get("balance_residual_control", {}).get("enabled", False):
+            raise RuntimeError("residual_magnitude requires balance_residual_control")
+        if "terrain_split" not in resolved_config.get("command", {}):
+            raise RuntimeError("Footstep bootstrap requires command.terrain_split")
+        initialization = resolved_config["policy_initialization"]
+        # A resumed run continues a footstep run (its own policy, critic and
+        # optimizer) for 500 to 15000 more iterations (the curriculum state is
+        # not saved, so long unattended runs keep it instead of restarting at
+        # the initial level); a fresh run starts from the official prior and
+        # trains 500 or 1500.
+        resumed = initialization["type"] == "rsl_rl_training_resume"
+        iterations = resolved_config["execution"]["maximum_iterations"]
+        if resumed and not (isinstance(iterations, int) and 500 <= iterations <= 15000):
+            raise RuntimeError("A resumed footstep run must use 500 to 15000 iterations")
+        if not resumed and iterations not in (500, 1500):
+            raise RuntimeError("A fresh footstep bootstrap must use 500 or 1500 iterations")
+        official_onnx = initialization.get("source", {}).get("path")
+        residual = resolved_config.get("balance_residual_control", {})
+        if resumed:
+            source = initialization.get("source", {})
+            if not source.get("path") or not source.get("sha256"):
+                raise RuntimeError("Footstep resume needs source.path and source.sha256")
+            if not residual.get("enabled", False) or not residual.get("teacher_onnx"):
+                raise RuntimeError("Footstep resume needs the residual on the ONNX teacher")
+        elif initialization["type"] == "zero_residual_actor":
+            if not residual.get("enabled", False) or (
+                residual.get("teacher_onnx") != official_onnx
+            ):
+                raise RuntimeError(
+                    "Footstep residual must use the official ONNX prior as teacher"
+                )
+        elif initialization["type"] != "unitree_velocity_onnx_transfer":
+            raise RuntimeError("Footstep bootstrap requires official ONNX prior")
+        if not resolved_config["reward_experiment"]["strict_runtime_set"]:
+            raise RuntimeError("Footstep training requires strict reward selection")
+
+    active_rewards = apply_resolved_rewards(env_cfg, resolved_config)
+    print("[INFO] Active reward stage:", resolved_config["reward_experiment"]["active_stage"], flush=True)
+    print("[INFO] Active rewards:", active_rewards, flush=True)
+    if resolved_config.get("reward_parameters"):
+        print(
+            "[INFO] Reward parameters:",
+            resolved_config["reward_parameters"],
+            flush=True,
+        )
+
+    agent_cfg = cli_args.parse_rsl_rl_cfg(args.task, args)
+    agent_cfg.seed = args.seed
+    if args.max_iterations is not None:
+        agent_cfg.max_iterations = args.max_iterations
+
+    ppo_cfg = resolved_config.get("ppo", {})
+
+    checkpointing_cfg = resolved_config.get("checkpointing", {})
+    if checkpointing_cfg is None:
+        checkpointing_cfg = {}
+    if not isinstance(checkpointing_cfg, dict):
+        raise ValueError("checkpointing must be a mapping")
+
+    checkpoint_interval = int(
+        checkpointing_cfg.get(
+            "interval_iterations",
+            agent_cfg.save_interval,
+        )
+    )
+    if checkpoint_interval <= 0:
+        raise ValueError(
+            "checkpointing.interval_iterations must be > 0"
+        )
+    agent_cfg.save_interval = checkpoint_interval
+
+    if "initial_action_noise_std" in ppo_cfg:
+        agent_cfg.policy.init_noise_std = float(
+            ppo_cfg["initial_action_noise_std"]
+        )
+
+    if "entropy_coef" in ppo_cfg:
+        entropy_coef = float(ppo_cfg["entropy_coef"])
+        if entropy_coef < 0.0:
+            raise ValueError("ppo.entropy_coef must be >= 0")
+        agent_cfg.algorithm.entropy_coef = entropy_coef
+    print("[INFO] PPO entropy_coef:", agent_cfg.algorithm.entropy_coef, flush=True)
+
+    if "learning_rate" in ppo_cfg:
+        agent_cfg.algorithm.learning_rate = float(
+            ppo_cfg["learning_rate"]
+        )
+
+    if "learning_rate_schedule" in ppo_cfg:
+        agent_cfg.algorithm.schedule = str(
+            ppo_cfg["learning_rate_schedule"]
+        )
+
+    if "desired_kl" in ppo_cfg:
+        agent_cfg.algorithm.desired_kl = float(
+            ppo_cfg["desired_kl"]
+        )
+
+    if "num_mini_batches" in ppo_cfg:
+        num_mini_batches = int(
+            ppo_cfg["num_mini_batches"]
+        )
+        if num_mini_batches <= 0:
+            raise ValueError(
+                "ppo.num_mini_batches must be > 0"
+            )
+        agent_cfg.algorithm.num_mini_batches = num_mini_batches
+
+    if "action_clip" in ppo_cfg:
+        action_clip = float(ppo_cfg["action_clip"])
+
+        if action_clip <= 0.0:
+            raise ValueError(
+                "ppo.action_clip must be > 0"
+            )
+
+        agent_cfg.clip_actions = action_clip
+
+    # Left/right symmetry (rsl-rl-lib 3.0.1 PPO symmetry_cfg):
+    # - augmentation: every update batch is extended by its mirror image
+    #   (patch 40; alone it did not remove the limp of run 20261102_112206,
+    #   because mirrored samples reuse the original log-prob and the
+    #   saturated residual outputs give PPO no gradient);
+    # - mirror loss: MSE between pi(mirror(s)) and mirror(pi(s)) on the
+    #   action means, weighted by symmetry_mirror_loss_coeff (patch 41).
+    symmetry_augmentation = bool(ppo_cfg.get("symmetry_augmentation", False))
+    mirror_loss_coeff = float(ppo_cfg.get("symmetry_mirror_loss_coeff", 0.0))
+    if mirror_loss_coeff < 0.0:
+        raise ValueError("ppo.symmetry_mirror_loss_coeff must be >= 0")
+    symmetry_enabled = symmetry_augmentation or mirror_loss_coeff > 0.0
+    if symmetry_enabled:
+        from isaaclab_rl.rsl_rl import RslRlSymmetryCfg
+        from simulation.isaac_lab.g1_stairs.footsteps.symmetry import compute_symmetric_states
+        agent_cfg.algorithm.symmetry_cfg = RslRlSymmetryCfg(
+            use_data_augmentation=symmetry_augmentation,
+            use_mirror_loss=mirror_loss_coeff > 0.0,
+            mirror_loss_coeff=mirror_loss_coeff,
+            data_augmentation_func=compute_symmetric_states,
+        )
+    print("[INFO] PPO symmetry augmentation:", symmetry_augmentation, flush=True)
+    print("[INFO] PPO symmetry mirror loss coeff:", mirror_loss_coeff, flush=True)
+
+    print(
+        "[INFO] Checkpoint interval:",
+        agent_cfg.save_interval,
+        flush=True,
+    )
+    print(
+        "[INFO] PPO init_noise_std:",
+        agent_cfg.policy.init_noise_std,
+        flush=True,
+    )
+    print(
+        "[INFO] PPO learning_rate:",
+        agent_cfg.algorithm.learning_rate,
+        flush=True,
+    )
+    print(
+        "[INFO] PPO learning_rate_schedule:",
+        agent_cfg.algorithm.schedule,
+        flush=True,
+    )
+    print(
+        "[INFO] PPO desired_kl:",
+        agent_cfg.algorithm.desired_kl,
+        flush=True,
+    )
+    print(
+        "[INFO] PPO num_mini_batches:",
+        agent_cfg.algorithm.num_mini_batches,
+        flush=True,
+    )
+
+    log_root = (
+        Path("experiments")
+        / "g1_stairs"
+        / "logs"
+        / "rsl_rl"
+        / agent_cfg.experiment_name
+    )
+    # Use the recorded experiment run ID so TensorBoard, metrics,
+    # manifests, and checkpoints share one unambiguous identifier.
+    log_dir = log_root / run_id
+    log_dir = log_dir.resolve()
+    print(f"[INFO] Logging experiment in directory: {log_dir}")
+
+    env = gym.make(args.task, cfg=env_cfg, render_mode=None)
+    if isinstance(env.unwrapped, DirectMARLEnv):
+        env = multi_agent_to_single_agent(env)
+
+    if "riser_heights_m" in terrain_cfg:
+        from simulation.isaac_lab.g1_stairs.terrain.state import riser_height_per_env
+
+        terrain_levels = (
+            env.unwrapped.scene.terrain.terrain_levels
+        )
+
+        unique_levels, level_counts = (
+            terrain_levels.unique(
+                return_counts=True
+            )
+        )
+
+        exact_heights = (
+            riser_height_per_env(
+                env.unwrapped
+            ).unique()
+        )
+
+        print(
+            "[INFO] Terrain levels/counts:",
+            list(
+                zip(
+                    unique_levels.detach().cpu().tolist(),
+                    level_counts.detach().cpu().tolist(),
+                )
+            ),
+            flush=True,
+        )
+
+        print(
+            "[INFO] Exact riser heights present:",
+            exact_heights.detach().cpu().tolist(),
+            flush=True,
+        )
+
+    if symmetry_enabled:
+        # The mirror maps assume BODY_JOINTS order for joint observations
+        # and actions; refuse to train if the articulation or the action
+        # term resolved the joints differently.
+        from simulation.isaac_lab.g1_stairs.contracts import BODY_JOINTS
+        robot_joints = list(env.unwrapped.scene["robot"].joint_names)
+        action_term = env.unwrapped.action_manager.get_term("JointPositionAction")
+        action_joints = list(action_term._joint_names)
+        if robot_joints != list(BODY_JOINTS) or action_joints != list(BODY_JOINTS):
+            raise RuntimeError(
+                "symmetry augmentation needs BODY_JOINTS order: robot "
+                f"{robot_joints}, action {action_joints}"
+            )
+
+    env = RslRlVecEnvWrapper(env, clip_actions=agent_cfg.clip_actions)
+
+    from simulation.isaac_lab.g1_stairs.residual.wrapper import wrap_balance_residual_from_config
+
+    env = wrap_balance_residual_from_config(
+        env,
+        resolved_config,
+        training=True,
+    )
+
+    env = InstrumentedRslRlVecEnvWrapper(env)
+
+    if symmetry_enabled:
+        # Fail before training if the observation layout differs from the
+        # mirror maps (widths 688 / 703) or a group has no mirror.
+        from simulation.isaac_lab.g1_stairs.footsteps.symmetry import compute_symmetric_states
+        import torch
+        from tensordict import TensorDict
+        dims = env.unwrapped.observation_manager.group_obs_dim
+        probe = TensorDict(
+            {key: torch.zeros(2, *shape) for key, shape in dims.items()},
+            batch_size=[2],
+        )
+        # Zero probe: no observation compute, so no history side effects.
+        mirrored, _ = compute_symmetric_states(env=env, obs=probe)
+        print(
+            "[INFO] Symmetry probe OK:",
+            {key: tuple(mirrored[key].shape) for key in mirrored.keys()},
+            flush=True,
+        )
+
+    class MetricsOnPolicyRunner(MetricsOnPolicyRunnerMixin, OnPolicyRunner):
+        def save(self, path: str, infos=None):
+            print(
+                f"[POST_UPDATE] checkpoint_save ENTER path={path}",
+                flush=True,
+            )
+            result = super().save(path, infos=infos)
+            print(
+                f"[POST_UPDATE] checkpoint_save EXIT path={path}",
+                flush=True,
+            )
+            return result
+
+    runner = MetricsOnPolicyRunner(
+        env,
+        agent_cfg.to_dict(),
+        log_dir=str(log_dir),
+        device=agent_cfg.device,
+    )
+
+    original_store_code_state = on_policy_runner_module.store_code_state
+
+    def traced_store_code_state(log_dir, repositories):
+        print(
+            "[POST_UPDATE] store_code_state ENTER "
+            f"repositories={repositories}",
+            flush=True,
+        )
+        result = original_store_code_state(log_dir, repositories)
+        print("[POST_UPDATE] store_code_state EXIT", flush=True)
+        return result
+
+    on_policy_runner_module.store_code_state = traced_store_code_state
+
+    initialization_cfg = resolved_config.get(
+        "policy_initialization",
+        {},
+    )
+    initialization_type = initialization_cfg.get("type")
+
+    if initialization_type == "unitree_velocity_onnx_transfer":
+        initialize_actor_from_unitree_onnx(
+            runner=runner,
+            onnx_path=Path(
+                initialization_cfg["source"]["path"]
+            ),
+        )
+    elif initialization_type == "rsl_rl_checkpoint_actor_transfer":
+        initialize_actor_from_rsl_rl_checkpoint(
+            runner=runner,
+            checkpoint_path=Path(
+                initialization_cfg["source"]["path"]
+            ),
+        )
+    elif initialization_type == "rsl_rl_training_resume":
+        if resolved_config.get("ppo", {}).get("observation_normalization", False):
+            raise ValueError("This resume path requires observation_normalization=false")
+        from simulation.isaac_lab.g1_stairs.training.resume import resume_training
+        resume_training(
+            runner,
+            initialization_cfg["source"]["path"],
+            initialization_cfg["source"]["sha256"],
+        )
+        # ppo.initial_action_noise_std only shapes a new network; a resume
+        # restores the std from the checkpoint, so it is capped here.
+        noise_cap = resolved_config.get("ppo", {}).get("resume_action_noise_std_cap")
+        if noise_cap is not None:
+            from simulation.isaac_lab.g1_stairs.contracts import BODY_JOINTS
+            from simulation.isaac_lab.g1_stairs.footsteps.symmetry import JOINT_PERMUTATION
+            from simulation.isaac_lab.g1_stairs.training.resume import cap_action_noise_std
+            old_std, new_std = cap_action_noise_std(
+                runner.alg.policy, float(noise_cap), JOINT_PERMUTATION)
+            print("[RESUME] action noise std capped at", float(noise_cap), flush=True)
+            for name, a, b in zip(BODY_JOINTS, old_std, new_std):
+                print(f"[RESUME]   {name}: {a:.3f} -> {b:.3f}", flush=True)
+        # Patch 65: one-time minimum for the restored std of named joints.
+        noise_min = resolved_config.get("ppo", {}).get("resume_action_noise_std_min_by_joint")
+        if noise_min:
+            from simulation.isaac_lab.g1_stairs.contracts import BODY_JOINTS
+            from simulation.isaac_lab.g1_stairs.footsteps.symmetry import JOINT_PERMUTATION
+            from simulation.isaac_lab.g1_stairs.training.resume import raise_action_noise_std
+            unknown = sorted(set(noise_min) - set(BODY_JOINTS))
+            if unknown:
+                raise ValueError(f"resume_action_noise_std_min_by_joint: unknown joints {unknown}")
+            old_std, new_std = raise_action_noise_std(
+                runner.alg.policy,
+                [float(noise_min.get(name, 0.0)) for name in BODY_JOINTS],
+                JOINT_PERMUTATION)
+            for name, a, b in zip(BODY_JOINTS, old_std, new_std):
+                if a != b:
+                    print(f"[RESUME]   std raised {name}: {a:.3f} -> {b:.3f}", flush=True)
+    elif initialization_type == "zero_residual_actor":
+        initialize_zero_residual_actor(runner)
+    elif initialization_type not in (None, "random"):
+        raise RuntimeError(
+            "Unsupported policy initialization: "
+            f"{initialization_type}"
+        )
+
+    # Patch 46: mean bound against the residual clip's dead zone and an
+    # exploration std floor (residual/shaping.py). Training only.
+    ppo_section = resolved_config.get("ppo", {})
+    bound_coeff = float(ppo_section.get("action_mean_bound_coeff", 0.0))
+    std_floor = float(ppo_section.get("action_std_floor", 0.0))
+    # Patch 48: pull left/right pairs so both reach the clip together.
+    bound_paired = bool(ppo_section.get("action_mean_bound_paired", False))
+    # Patch 49: mirror loss on clipped means (what the robot executes).
+    mirror_clipped = bool(ppo_section.get("symmetry_mirror_loss_clipped", False))
+    # Patch 54: mirror-symmetric residual actor (residual/symmetry.py).
+    symmetric_actor = bool(ppo_section.get("symmetric_actor", False))
+    shaping = None
+    if bound_coeff > 0.0 or std_floor > 0.0 or mirror_clipped:
+        residual_cfg = resolved_config.get("balance_residual_control") or {}
+        if "residual_clip" not in residual_cfg:
+            raise ValueError("action_mean_bound_coeff/action_std_floor/symmetry_mirror_loss_clipped need balance_residual_control.residual_clip")
+        from simulation.isaac_lab.g1_stairs.residual.shaping import PolicyShaping
+        from simulation.isaac_lab.g1_stairs.footsteps.symmetry import mirror_actions
+        from simulation.isaac_lab.g1_stairs.residual.wrapper import residual_clip_vector
+        shaping = PolicyShaping(
+            runner.alg.policy,
+            residual_clip=residual_clip_vector(residual_cfg, device="cpu"),
+            bound_coeff=bound_coeff,
+            std_floor=std_floor,
+            log_every=int(agent_cfg.algorithm.num_learning_epochs) * int(agent_cfg.algorithm.num_mini_batches),
+            partner=mirror_actions if bound_paired else None,
+            clip_mirror_means=mirror_clipped,
+            symmetric=symmetric_actor,
+        )
+    from simulation.isaac_lab.g1_stairs.residual.symmetry import (
+        apply_from_config as apply_policy_symmetry,
+    )
+    apply_policy_symmetry(runner.alg.policy, resolved_config,
+                          raw_hook=shaping.raw_hook if shaping is not None else None)
+    print("[INFO] PPO action mean bound coeff:", bound_coeff, "paired:", bound_paired, "std floor:", std_floor,
+          "mirror loss clipped:", mirror_clipped, "symmetric actor:", symmetric_actor, flush=True)
+
+    runner.configure_metrics(Path(metrics_dir_value), run_id)
+    runner.add_git_repo_to_log(__file__)
+
+    params_dir = log_dir / "params"
+    params_dir.mkdir(parents=True, exist_ok=True)
+    dump_yaml(str(params_dir / "env.yaml"), env_cfg)
+    dump_yaml(str(params_dir / "agent.yaml"), agent_cfg)
+    unitree_export_deploy_cfg(env.unwrapped, str(log_dir))
+    shutil.copy(
+        inspect.getfile(env_cfg.__class__),
+        params_dir / Path(inspect.getfile(env_cfg.__class__)).name,
+    )
+    runner.learn(
+        num_learning_iterations=agent_cfg.max_iterations,
+        init_at_random_ep_len=False,
+    )
+    env.close()
+
+    completion_marker = Path(metrics_dir_value) / "training_complete.yaml"
+    completion_marker.write_text(
+        f"status: completed\nrun_id: {run_id}\n",
+        encoding="utf-8",
+    )
+    print(
+        f"[INFO] Training completion marker: {completion_marker}",
+        flush=True,
+    )
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except BaseException as exc:
+        import traceback
+
+        print(
+            f"[FATAL] train.py: "
+            f"{type(exc).__name__}: {exc}",
+            flush=True,
+        )
+        traceback.print_exc()
+        sys.stdout.flush()
+        sys.stderr.flush()
+        raise
+    finally:
+        simulation_app.close()

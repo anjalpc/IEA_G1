@@ -20,15 +20,11 @@ from isaaclab.utils import configclass
 
 from unitree_rl_lab.tasks.locomotion import mdp
 
-from .contracts import (
-    BODY_JOINTS,
-    FIXED_FORWARD_COMMAND_MPS,
-    NOMINAL_RISER_HEIGHT_M,
-)
-from .isaac_terrain import ThreeStepStairsCfg
+from .contracts import BODY_JOINTS, FIXED_FORWARD_COMMAND_MPS, NOMINAL_RISER_HEIGHT_M
+from .terrain.generator import ThreeStepStairsCfg
 from .robot_cfg import G1_STAIRS_ROBOT_CFG
-from . import footstep_rewards
-from . import terrain_observations
+from .mdp import rewards
+from .mdp import observations
 
 
 _UPSTREAM = importlib.import_module(
@@ -122,7 +118,7 @@ class StairObservationsCfg(_UPSTREAM.ObservationsCfg):
         )
 
         stair_geometry = ObsTerm(
-            func=terrain_observations.stair_geometry,
+            func=observations.stair_geometry,
             params={
                 "asset_cfg": SceneEntityCfg("robot"),
             },
@@ -172,7 +168,7 @@ class StairObservationsCfg(_UPSTREAM.ObservationsCfg):
         )
 
         stair_geometry = ObsTerm(
-            func=terrain_observations.stair_geometry,
+            func=observations.stair_geometry,
             params={
                 "asset_cfg": SceneEntityCfg("robot"),
             },
@@ -275,7 +271,7 @@ class FootstepRewardsCfg:
     """Reward catalogue of the planned-footstep method.
 
     The experiment YAML (reward_experiment.rewards.stage_plan) selects the
-    active subset and its weights; reward_runtime sets every other term to
+    active subset and its weights; training.reward_stage sets every other term to
     None. Term order is the manager order: keep it when editing.
     """
 
@@ -291,7 +287,7 @@ class FootstepRewardsCfg:
     )
     # Pelvis roll/pitch as Unitree's base_angular_velocity, plus yaw
     # relative to the command (patch 39).
-    base_angular_velocity = RewTerm(func=footstep_rewards.body_rate_l2, weight=-0.05)
+    base_angular_velocity = RewTerm(func=rewards.body_rate_l2, weight=-0.05)
     joint_vel = copy.deepcopy(_UPSTREAM_CFG.rewards.joint_vel)
     joint_acc = copy.deepcopy(_UPSTREAM_CFG.rewards.joint_acc)
     action_rate = copy.deepcopy(_UPSTREAM_CFG.rewards.action_rate)
@@ -304,30 +300,30 @@ class FootstepRewardsCfg:
     feet_slide = copy.deepcopy(_UPSTREAM_CFG.rewards.feet_slide)
     undesired_contacts = copy.deepcopy(_UPSTREAM_CFG.rewards.undesired_contacts)
 
-    # Planned-footstep terms (footstep_rewards), weights from the config.
-    footstep_acquisition = RewTerm(func=footstep_rewards.cached_acquisition, weight=1.0)
-    clock_swing_motion = RewTerm(func=footstep_rewards.cached_directed_swing, weight=1.0)
-    footstep_target_progress = RewTerm(func=footstep_rewards.cached_net_progress, weight=1.0)
+    # Planned-footstep terms (mdp.rewards), weights from the config.
+    footstep_acquisition = RewTerm(func=rewards.cached_acquisition, weight=1.0)
+    clock_swing_motion = RewTerm(func=rewards.cached_directed_swing, weight=1.0)
+    footstep_target_progress = RewTerm(func=rewards.cached_net_progress, weight=1.0)
     footstep_clearance_progress = RewTerm(
-        func=footstep_rewards.cached_clearance_progress, weight=1.0
+        func=rewards.cached_clearance_progress, weight=1.0
     )
     footstep_failure_termination = RewTerm(
-        func=footstep_rewards.cached_failure_event, weight=-1.0
+        func=rewards.cached_failure_event, weight=-1.0
     )
-    footstep_stall_termination = RewTerm(func=footstep_rewards.cached_stall_event, weight=-1.0)
-    clock_stance_support = RewTerm(func=footstep_rewards.cached_stance_support, weight=1.0)
-    uncommanded_yaw = RewTerm(func=footstep_rewards.cached_yaw_drift, weight=-1.0)
-    swing_clearance = RewTerm(func=footstep_rewards.cached_swing_clearance, weight=1.0)
-    off_beat_step = RewTerm(func=footstep_rewards.cached_off_beat_step, weight=-1.0)
-    landing_impact = RewTerm(func=footstep_rewards.cached_landing_impact, weight=-1.0)
+    footstep_stall_termination = RewTerm(func=rewards.cached_stall_event, weight=-1.0)
+    clock_stance_support = RewTerm(func=rewards.cached_stance_support, weight=1.0)
+    uncommanded_yaw = RewTerm(func=rewards.cached_yaw_drift, weight=-1.0)
+    swing_clearance = RewTerm(func=rewards.cached_swing_clearance, weight=1.0)
+    off_beat_step = RewTerm(func=rewards.cached_off_beat_step, weight=-1.0)
+    landing_impact = RewTerm(func=rewards.cached_landing_impact, weight=-1.0)
     # Patch 64: crouch off the stair plan.
-    stance_knee_bend = RewTerm(func=footstep_rewards.cached_stance_knee_bend, weight=-1.0)
+    stance_knee_bend = RewTerm(func=rewards.cached_stance_knee_bend, weight=-1.0)
     # Patch 71: pelvis pitch beyond 3 deg on level ground.
-    level_pitch = RewTerm(func=footstep_rewards.cached_level_pitch, weight=-1.0)
+    level_pitch = RewTerm(func=rewards.cached_level_pitch, weight=-1.0)
     # Patch 73: stance toe-out beyond 5 deg on level ground.
-    level_foot_yaw = RewTerm(func=footstep_rewards.cached_level_foot_yaw, weight=-1.0)
+    level_foot_yaw = RewTerm(func=rewards.cached_level_foot_yaw, weight=-1.0)
     foot_stumble = RewTerm(
-        func=footstep_rewards.foot_stumble,
+        func=rewards.foot_stumble,
         weight=-1.0,
         params={
             "sensor_cfg": SceneEntityCfg("contact_forces", body_names=".*ankle_roll.*"),
@@ -336,10 +332,10 @@ class FootstepRewardsCfg:
             "horizontal_threshold_n": None,
         },
     )
-    residual_magnitude = RewTerm(func=footstep_rewards.residual_magnitude, weight=-1.0)
+    residual_magnitude = RewTerm(func=rewards.residual_magnitude, weight=-1.0)
     # Unitree feet_clearance parameters (unitree_rl_lab 4960b84), flat only.
     flat_feet_clearance = RewTerm(
-        func=footstep_rewards.flat_feet_clearance,
+        func=rewards.flat_feet_clearance,
         weight=1.0,
         params={
             "std": 0.05,
@@ -390,47 +386,47 @@ class FootstepEnvCfg(StairEnvCfg):
     # Rolling gait clock for flat tiles (footstep_clock.validate_clock_cfg);
     # set from the experiment YAML by training and replay. None = off.
     footstep_clock: dict | None = None
-    # Patch 82: domain_randomization.validate_domain_cfg output; None = off.
+    # Patch 82: events.validate_domain_cfg output; None = off.
     domain_randomization: dict | None = None
 
     def __post_init__(self):
         super().__post_init__()
-        from . import footstep_phase_observation
+        from .mdp import observations
 
         # Appended after the pretrained 480-D prefix and 192 terrain channels.
         # Both actor and critic use the same assigned targets and gait clock.
         for group in (self.observations.policy, self.observations.critic):
             group.planned_footsteps = ObsTerm(
-                func=footstep_phase_observation.planned_footsteps_with_phase,
+                func=observations.planned_footsteps_with_phase,
                 history_length=1,
             )
         self.events.footstep_reset = EventTerm(
-            func=footstep_phase_observation.reset_footsteps_with_phase,
+            func=observations.reset_footsteps_with_phase,
             mode="reset",
         )
         # Patch 82: stair position belief error, drawn before the walk-in uses it.
-        from . import domain_randomization
+        from .mdp import events
         self.events.stair_belief_reset = EventTerm(
-            func=domain_randomization.reset_stair_belief, mode="reset")
+            func=events.reset_stair_belief, mode="reset")
         # Patch 76: walk in, stop, then climb (no-op unless footstep_clock.walk_in).
-        from . import walk_in
+        from .mdp import walk_in
         self.events.walk_in_reset = EventTerm(func=walk_in.reset_walk_in, mode="reset")
         from isaaclab.managers import TerminationTermCfg as DoneTerm
-        from . import footstep_live_progress
+        from .footsteps import progress
 
         # Flat envs use the full joystick range; leaving the tile ends the
         # episode as a time-out instead of walking into stairs or off the edge.
         self.terminations.course_exit = DoneTerm(
-            func=footstep_live_progress.course_exit, time_out=True,
+            func=progress.course_exit, time_out=True,
         )
         # Stair envs that leave the corridor or turn away fail (penalised),
         # so avoiding the stairs is never cheaper than attempting them.
         self.terminations.stair_course_escape = DoneTerm(
-            func=footstep_live_progress.stair_course_escape,
+            func=progress.stair_course_escape,
         )
         # Stair envs must keep advancing the plan (no inching/standing).
         self.terminations.stair_target_stall = DoneTerm(
-            func=footstep_live_progress.stair_target_stall,
+            func=progress.stair_target_stall,
         )
 
 

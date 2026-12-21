@@ -5,7 +5,7 @@ from types import SimpleNamespace
 
 import torch
 
-from simulation.isaac_lab.g1_stairs.replay_config import (
+from simulation.isaac_lab.g1_stairs.replay.config import (
     apply_resolved_replay_agent_config,
     extend_course_for_steps,
     ramp_forward_command,
