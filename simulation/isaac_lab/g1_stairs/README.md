@@ -1,40 +1,36 @@
-# G1 specialist stair-climbing task
+# G1 stair-climbing task (planned-footstep method)
 
-This package contains the active Isaac Lab task for the Unitree G1 EDU U7
-specialist stair-climbing policy.
+Isaac Lab task, training, replay and analysis code for the Unitree G1 EDU U7
+stair-climbing policy. Experiment configs live in `experiments/g1_stairs/configs/`.
 
-## Active architecture
+## Method
 
-The specialist skill is configuration-driven. Python modules implement generic
-contracts and reusable mechanics; experiment YAML selects geometry, staging,
-rewards, curriculum, and execution scope. Do not create experiment-number-specific
-Python modules.
+- Teacher: the frozen Unitree G1 velocity policy, mirror-averaged.
+- One learned residual policy on top of the teacher, with a residual gate:
+  the teacher walks alone on flat ground and the residual fades in for the climb.
+- Gait clock with contact-terminated windows and planned footsteps.
+- Sequence: walk in, stop before the stairs, climb, continue on the platform.
 
-The active specialist foundation uses:
+Task id: `Unitree-IEA-G1-29dof-Stairs-Footsteps-v0` (flat stages:
+`Unitree-IEA-G1-29dof-Stairs-Flat-Footsteps-v0`).
 
-- 29 body-DoF joint-position-offset actions;
-- the official 29-DoF Unitree USD with deployment-matched PD gains;
-- random policy initialization, with no locomotion teacher or actor transfer;
-- near-riser standing resets;
-- explicit stair geometry in the actor observation;
-- generic numerical diagnostics and recorded run provenance.
+Some module names (`specialist_rewards`, `reference_tracking`, `geometry_*`)
+come from earlier approaches but are still imported by the active task. They
+are to be renamed or removed in a separate refactor that must keep replays of
+the protected checkpoints identical.
 
-Reference-motion modules remain active because they may be reused for
-reference-guided specialist training. Historical 001-050 controller/reward
-implementations are preserved under
-`experiments/g1_stairs/archive/pre_specialist_20260925/` and are not executable
-through the active training/replay path.
+## Operator entry point
 
-## Diagnostics
-
-The cleanup does not remove the glass-box diagnostic architecture. Active tools
-include run manifests, resolved configs, reward distributions, action-group
-statistics, contact/safety metrics, checkpoint evaluation, posture diagnostics,
-video replay, and `simctl`.
+```bash
+S=simulation/isaac_lab/g1_stairs/scripts/simctl
+$S train experiments/g1_stairs/configs/footstep_stair_clock_resume.yaml
+$S traces <checkpoint> --parallel 6
+$S help
+```
 
 ## Tests
 
-Run the complete active package suite inside the Isaac container:
+Run the suite inside the Isaac container:
 
 ```bash
 docker exec isaac-lab-fixed bash -lc '
@@ -45,15 +41,4 @@ export PYTHONPATH=/workspace/IEA_G1:${PYTHONPATH}
 '
 ```
 
-## Operator entry point
-
-Run the specialist integration gate with:
-
-```bash
-simulation/isaac_lab/g1_stairs/scripts/simctl train \
-  experiments/g1_stairs/configs/specialist_smoke.yaml
-```
-
-Scientific parameters belong in committed YAML. Recorded runs capture the
-resolved configuration, IEA_G1 commit, runtime dependency revisions, package
-versions, and host/GPU provenance.
+Configs that only tests use are fixtures in `tests/fixtures/configs/`.

@@ -50,6 +50,6 @@ def test_c7_yaw_zero_centered_leaf_changes_only_yaw_reward_identity() -> None:
     root = Path(__file__).resolve().parents[4]
     resolved, _ = resolve_config(
         root
-        / "experiments/g1_stairs/configs/"
+        / "simulation/isaac_lab/g1_stairs/tests/fixtures/configs/"
         "c7_liftoff_commit_yaw_zero_centered_diag100.yaml"
     )

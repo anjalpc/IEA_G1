@@ -47,7 +47,7 @@ class RewardRuntimeTests(unittest.TestCase):
         root = Path(__file__).resolve().parents[4]
         resolved, _ = resolve_config(
             root / (
-                "experiments/g1_stairs/configs/"
+                "simulation/isaac_lab/g1_stairs/tests/fixtures/configs/"
                 "geometry_locomotion_v01_t0.yaml"
             )
         )
@@ -116,7 +116,7 @@ class RewardRuntimeTests(unittest.TestCase):
         root = Path(__file__).resolve().parents[4]
         resolved, _ = resolve_config(
             root / (
-                "experiments/g1_stairs/configs/"
+                "simulation/isaac_lab/g1_stairs/tests/fixtures/configs/"
                 "geometry_locomotion_v01_t0.yaml"
             )
         )
@@ -148,7 +148,7 @@ class RewardRuntimeTests(unittest.TestCase):
     def test_specialist_smoke_resolves_exact_foundation_rewards(self):
         root = Path(__file__).resolve().parents[4]
         resolved, _ = resolve_config(
-            root / "experiments/g1_stairs/configs/specialist_smoke.yaml"
+            root / "simulation/isaac_lab/g1_stairs/tests/fixtures/configs/specialist_smoke.yaml"
         )
         materialize_legacy_reward_config(resolved)
         self.assertEqual(
@@ -210,7 +210,7 @@ class RewardRuntimeTests(unittest.TestCase):
     def test_single_step_config_resolves_exact_specialist_objective(self):
         root = Path(__file__).resolve().parents[4]
         resolved, _ = resolve_config(
-            root / "experiments/g1_stairs/configs/specialist_single_step_smoke.yaml"
+            root / "simulation/isaac_lab/g1_stairs/tests/fixtures/configs/specialist_single_step_smoke.yaml"
         )
         materialize_legacy_reward_config(resolved)
         self.assertEqual(
@@ -239,7 +239,7 @@ class RewardRuntimeTests(unittest.TestCase):
     def test_single_step_acquisition_staging_is_fixed_nominal(self):
         root = Path(__file__).resolve().parents[4]
         resolved, _ = resolve_config(
-            root / "experiments/g1_stairs/configs/specialist_single_step_smoke.yaml"
+            root / "simulation/isaac_lab/g1_stairs/tests/fixtures/configs/specialist_single_step_smoke.yaml"
         )
         staging = resolved["specialist_stair"]["staging"]
         self.assertEqual(staging["distance_before_riser_m"], [0.30, 0.30])
@@ -257,7 +257,7 @@ class RewardRuntimeTests(unittest.TestCase):
         root = Path(__file__).resolve().parents[4]
         resolved, _ = resolve_config(
             root / (
-                "experiments/g1_stairs/configs/"
+                "simulation/isaac_lab/g1_stairs/tests/fixtures/configs/"
                 "specialist_single_step_lift_transfer1000.yaml"
             )
         )
@@ -282,7 +282,7 @@ class RewardRuntimeTests(unittest.TestCase):
     def test_v03_directional_swing_replaces_unconstrained_lift_terms(self):
         root = Path(__file__).resolve().parents[4]
         resolved, _ = resolve_config(
-            root / "experiments/g1_stairs/configs/g1_stair_v03.yaml"
+            root / "simulation/isaac_lab/g1_stairs/tests/fixtures/configs/g1_stair_v03.yaml"
         )
         materialize_legacy_reward_config(resolved)
         weights = active_reward_weights(resolved)
@@ -312,7 +312,7 @@ class RewardRuntimeTests(unittest.TestCase):
     def test_v04_waypoint_arc_replaces_vertical_only_swing_phase(self):
         root = Path(__file__).resolve().parents[4]
         resolved, _ = resolve_config(
-            root / "experiments/g1_stairs/configs/g1_stair_v04.yaml"
+            root / "simulation/isaac_lab/g1_stairs/tests/fixtures/configs/g1_stair_v04.yaml"
         )
         materialize_legacy_reward_config(resolved)
         weights = active_reward_weights(resolved)
@@ -340,7 +340,7 @@ class RewardRuntimeTests(unittest.TestCase):
     def test_v05_support_locked_phase0_is_bounded_and_noncompensatory(self):
         root = Path(__file__).resolve().parents[4]
         resolved, _ = resolve_config(
-            root / "experiments/g1_stairs/configs/g1_stair_v05.yaml"
+            root / "simulation/isaac_lab/g1_stairs/tests/fixtures/configs/g1_stair_v05.yaml"
         )
         materialize_legacy_reward_config(resolved)
         weights = active_reward_weights(resolved)
@@ -361,7 +361,7 @@ class RewardRuntimeTests(unittest.TestCase):
     def test_v06_continues_v05_actor_with_only_body_advance_added(self):
         root = Path(__file__).resolve().parents[4]
         resolved, _ = resolve_config(
-            root / "experiments/g1_stairs/configs/g1_stair_v06.yaml"
+            root / "simulation/isaac_lab/g1_stairs/tests/fixtures/configs/g1_stair_v06.yaml"
         )
         materialize_legacy_reward_config(resolved)
         weights = active_reward_weights(resolved)
@@ -386,10 +386,10 @@ class RewardRuntimeTests(unittest.TestCase):
     def test_v07_closes_phase4_hover_loophole_without_changing_v06_defaults(self):
         root = Path(__file__).resolve().parents[4]
         v06, _ = resolve_config(
-            root / "experiments/g1_stairs/configs/g1_stair_v06.yaml"
+            root / "simulation/isaac_lab/g1_stairs/tests/fixtures/configs/g1_stair_v06.yaml"
         )
         v07, _ = resolve_config(
-            root / "experiments/g1_stairs/configs/g1_stair_v07.yaml"
+            root / "simulation/isaac_lab/g1_stairs/tests/fixtures/configs/g1_stair_v07.yaml"
         )
         materialize_legacy_reward_config(v06)
         materialize_legacy_reward_config(v07)
@@ -423,10 +423,10 @@ class RewardRuntimeTests(unittest.TestCase):
     def test_v08_adds_xy_support_lock_and_continuous_touchdown(self):
         root = Path(__file__).resolve().parents[4]
         v07, _ = resolve_config(
-            root / "experiments/g1_stairs/configs/g1_stair_v07.yaml"
+            root / "simulation/isaac_lab/g1_stairs/tests/fixtures/configs/g1_stair_v07.yaml"
         )
         v08, _ = resolve_config(
-            root / "experiments/g1_stairs/configs/g1_stair_v08.yaml"
+            root / "simulation/isaac_lab/g1_stairs/tests/fixtures/configs/g1_stair_v08.yaml"
         )
         materialize_legacy_reward_config(v07)
         materialize_legacy_reward_config(v08)
@@ -463,10 +463,10 @@ class RewardRuntimeTests(unittest.TestCase):
     def test_v09_closes_support_lock_recontact_gate_loophole(self):
         root = Path(__file__).resolve().parents[4]
         v08, _ = resolve_config(
-            root / "experiments/g1_stairs/configs/g1_stair_v08.yaml"
+            root / "simulation/isaac_lab/g1_stairs/tests/fixtures/configs/g1_stair_v08.yaml"
         )
         v09, _ = resolve_config(
-            root / "experiments/g1_stairs/configs/g1_stair_v09.yaml"
+            root / "simulation/isaac_lab/g1_stairs/tests/fixtures/configs/g1_stair_v09.yaml"
         )
         materialize_legacy_reward_config(v08)
         materialize_legacy_reward_config(v09)
@@ -499,13 +499,13 @@ class RewardRuntimeTests(unittest.TestCase):
 
         baseline, _ = resolve_config(
             root / (
-                "experiments/g1_stairs/configs/"
+                "simulation/isaac_lab/g1_stairs/tests/fixtures/configs/"
                 "albert_three04_foot_riser_coupled_stall500.yaml"
             )
         )
         audit, _ = resolve_config(
             root / (
-                "experiments/g1_stairs/configs/"
+                "simulation/isaac_lab/g1_stairs/tests/fixtures/configs/"
                 "albert_three04_reversible_signal_audit.yaml"
             )
         )
@@ -567,13 +567,13 @@ class RewardRuntimeTests(unittest.TestCase):
 
         baseline, _ = resolve_config(
             root / (
-                "experiments/g1_stairs/configs/"
+                "simulation/isaac_lab/g1_stairs/tests/fixtures/configs/"
                 "albert_three04_foot_riser_coupled_stall500.yaml"
             )
         )
         diag, _ = resolve_config(
             root / (
-                "experiments/g1_stairs/configs/"
+                "simulation/isaac_lab/g1_stairs/tests/fixtures/configs/"
                 "albert_three04_reversible_clearance_diag100.yaml"
             )
         )
@@ -620,13 +620,13 @@ class RewardRuntimeTests(unittest.TestCase):
 
         baseline, _ = resolve_config(
             root / (
-                "experiments/g1_stairs/configs/"
+                "simulation/isaac_lab/g1_stairs/tests/fixtures/configs/"
                 "albert_three04_reversible_clearance_diag100.yaml"
             )
         )
         audit, _ = resolve_config(
             root / (
-                "experiments/g1_stairs/configs/"
+                "simulation/isaac_lab/g1_stairs/tests/fixtures/configs/"
                 "albert_three04_reversible_clearance_strikefall_audit.yaml"
             )
         )
@@ -819,7 +819,7 @@ if __name__ == "__main__":
         root = Path(__file__).resolve().parents[4]
         resolved, _ = resolve_config(
             root / (
-                "experiments/g1_stairs/configs/"
+                "simulation/isaac_lab/g1_stairs/tests/fixtures/configs/"
                 "geometry_locomotion_v06_knee_safe_smoke.yaml"
             )
         )

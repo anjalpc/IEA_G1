@@ -1,5 +1,4 @@
 import ast
-import re
 import unittest
 from pathlib import Path
 
@@ -18,20 +17,21 @@ ARCHIVED_MODULE_BASENAMES = {
 
 
 class ArchiveBoundaryTest(unittest.TestCase):
-    def test_active_config_directory_excludes_numbered_legacy_profiles(self):
+    def test_active_config_directory_holds_only_the_footstep_method(self):
         root = Path(__file__).resolve().parents[4]
         config_dir = root / "experiments/g1_stairs/configs"
         names = sorted(path.name for path in config_dir.glob("*.yaml"))
 
-        # The active config directory is intentionally extensible.  Future
-        # specialist/curriculum profiles may be added without changing this
-        # test; only historical numbered generations belong in the archive.
+        # Only the planned-footstep method and its shared base are active.
+        # Configs of earlier approaches live in git history; the few that
+        # tests still use are fixtures under tests/fixtures/configs.
         self.assertIn("nominal_stairs_base.yaml", names)
-        self.assertIn("specialist_base.yaml", names)
-        self.assertIn("specialist_smoke.yaml", names)
-        self.assertFalse(
-            [name for name in names if re.match(r"^\d{3}[a-z]?_", name)],
-            msg=f"numbered pre-specialist config leaked into active directory: {names}",
+        self.assertIn("footstep_stair_clock_resume.yaml", names)
+        self.assertEqual(
+            [name for name in names
+             if name != "nominal_stairs_base.yaml" and not name.startswith("footstep_")],
+            [],
+            msg=f"non-footstep config in the active directory: {names}",
         )
 
     def test_active_python_does_not_import_archived_runtime_modules(self):
@@ -67,12 +67,6 @@ class ArchiveBoundaryTest(unittest.TestCase):
                     )
 
         self.assertEqual(offenders, [])
-
-    def test_archive_manifest_exists(self):
-        root = Path(__file__).resolve().parents[4]
-        archive = root / "experiments/g1_stairs/archive/pre_specialist_20260925"
-        self.assertTrue((archive / "README.md").is_file())
-        self.assertTrue((archive / "manifest.yaml").is_file())
 
 
 if __name__ == "__main__":

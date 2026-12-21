@@ -176,7 +176,7 @@ class BalanceResidualConfigTests(unittest.TestCase):
 
         resolved, _ = resolve_config(
             REPO_ROOT
-            / "experiments/g1_stairs/configs/g1_stair_v10.yaml"
+            / "simulation/isaac_lab/g1_stairs/tests/fixtures/configs/g1_stair_v10.yaml"
         )
         self.assertEqual(
             resolved["policy_initialization"]["type"],

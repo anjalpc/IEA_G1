@@ -42,14 +42,14 @@ class StaircaseGeometryTest(unittest.TestCase):
     def test_specialist_smoke_resolves_single_step_geometry(self):
         root = Path(__file__).resolve().parents[4]
         resolved, sources = resolve_config(
-            root / "experiments/g1_stairs/configs/specialist_smoke.yaml"
+            root / "simulation/isaac_lab/g1_stairs/tests/fixtures/configs/specialist_smoke.yaml"
         )
         self.assertEqual(
             sources,
             [
                 "experiments/g1_stairs/configs/nominal_stairs_base.yaml",
-                "experiments/g1_stairs/configs/specialist_base.yaml",
-                "experiments/g1_stairs/configs/specialist_smoke.yaml",
+                "simulation/isaac_lab/g1_stairs/tests/fixtures/configs/specialist_base.yaml",
+                "simulation/isaac_lab/g1_stairs/tests/fixtures/configs/specialist_smoke.yaml",
             ],
         )
         self.assertTrue(resolved["specialist_stair"]["enabled"])
