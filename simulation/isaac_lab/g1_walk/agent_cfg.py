@@ -25,7 +25,9 @@ class WalkPPORunnerCfg(RslRlOnPolicyRunnerCfg):
         value_loss_coef=1.0,
         use_clipped_value_loss=True,
         clip_param=0.2,
-        entropy_coef=0.005,
+        # 0.005 kept raising the noise (0.35 to 0.49 in the 20261222 style run):
+        # every reward fell and the walk got restless, as in g1_stairs patches 41 to 43.
+        entropy_coef=0.0,
         num_learning_epochs=5,
         num_mini_batches=4,
         learning_rate=1.0e-3,

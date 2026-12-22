@@ -20,6 +20,10 @@ CREEP_MPS = 0.02
 TURN_DRIFT_M = 0.10
 START_S, STOP_S = 0.4, 1.0
 SYMMETRY = 0.05
+# Shoulders, elbows and wrists in BODY_JOINTS order. Unitree's arms stay within
+# about 10 deg; the 20261222 style run threw them out by up to 56 deg at starts and stops.
+ARMS = [11, 12, 15, 16, *range(19, 29)]
+ARM_SWING_DEG = 20.0
 
 
 def heading(quat):
@@ -48,7 +52,9 @@ def measure(s):
     start = np.where(after.any(axis=0), after.argmax(axis=0) * dt, np.nan)
     tail = off[end:]
     last = np.where(tail.any(axis=0), (len(tail) - tail[::-1].argmax(axis=0)) * dt, 0.0)
+    arms = np.degrees(s["joint_pos"][:, :, ARMS])
     out = {
+        "arms": np.abs(arms[begin:] - arms[begin - 1]).max(axis=(0, 2)),
         "vx": vx[steady].mean(axis=0), "vy": vy[steady].mean(axis=0),
         "wz": (yaw[steady.stop - 1] - yaw[steady.start]) / span,
         "drift": np.linalg.norm(place - place[0], axis=-1).max(axis=0),
@@ -73,6 +79,8 @@ def judge(command, fell, m, falls_only=False):
         fails.append("falls")
     if falls_only or fell.all():
         return fails
+    if worst(m["arms"]) > ARM_SWING_DEG:
+        fails.append("arms swing out")
     if not command.any():
         if np.isfinite(m["start"]).any() or worst(m["drift"]) > 0.03:
             fails.append("does not stand still")
@@ -100,9 +108,9 @@ def judge(command, fell, m, falls_only=False):
 def report(s) -> str:
     commands, fell, m = measure(s)
     lines = ["command (m/s, m/s, rad/s)   robots falls |  forward sideways  turn   | heading   drift  start  stop |"
-             "  sway  force slide | result",
+             "  sway  force slide  arms | result",
              "                                          |   m/s     m/s    rad/s  | deg/s max m max  s max  s max |"
-             " deg/s    N   m/s  |"]
+             " deg/s    N   m/s   deg |"]
     summary, passed = {}, 0
     order = list(dict.fromkeys(tuple(c) for c in commands.astype(float).round(3).tolist()))
     for command in order:
@@ -117,7 +125,7 @@ def report(s) -> str:
         a, w = (lambda k: np.nanmean(mine[k])), (lambda k: np.nanmax(np.abs(mine[k])) if np.isfinite(mine[k]).any() else np.nan)
         summary[command] = a("wz"), a("vy")
         lines.append(f"{head} | {a('vx'):+7.3f} {a('vy'):+7.3f} {a('wz'):+7.3f} | {np.degrees(w('wz')):7.2f} {w('drift'):7.3f}"
-                     f" {w('start'):6.2f} {w('stop'):5.2f} | {a('sway'):5.1f} {a('force'):6.0f} {a('slide'):5.3f} | "
+                     f" {w('start'):6.2f} {w('stop'):5.2f} | {a('sway'):5.1f} {a('force'):6.0f} {a('slide'):5.3f} {w('arms'):5.0f} | "
                      + ("PASS" if not fails else "FAIL " + ", ".join(fails)))
     lines.append("")
     even = True

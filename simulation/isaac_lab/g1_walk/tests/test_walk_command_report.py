@@ -5,7 +5,7 @@ from simulation.isaac_lab.g1_walk.scripts.command_report import measure, report
 DT, STAND, COMMAND, STOP = 0.02, 1.0, 12.0, 3.0
 
 
-def walk(command, achieved, creep=(0.0, 0.0), stop_late=0.0, fall=False):
+def walk(command, achieved, creep=(0.0, 0.0), stop_late=0.0, fall=False, arm_deg=0.0):
     """Signals of one robot that moves at ``achieved`` during the command."""
     n, a, b = round((STAND + COMMAND + STOP) / DT), round(STAND / DT), round((STAND + COMMAND) / DT)
     t = np.arange(n) * DT
@@ -19,7 +19,9 @@ def walk(command, achieved, creep=(0.0, 0.0), stop_late=0.0, fall=False):
     right = ~(stepping & ((t % 0.58) >= 0.29) & ((t % 0.58) < 0.49))
     force = np.zeros((n, 2, 3))
     force[..., 2] = 300.0 * np.stack((left, right), -1)
-    return {"command": np.outer(active, command), "root_pos": np.cumsum(vel, 0) * DT, "root_vel": vel,
+    joints = np.zeros((n, 29))
+    joints[b + 50:b + 80, 22] = np.radians(arm_deg)     # right elbow, 1 s after the stop
+    return {"joint_pos": joints, "command": np.outer(active, command), "root_pos": np.cumsum(vel, 0) * DT, "root_vel": vel,
             "root_quat": np.stack((np.cos(yaw / 2), 0 * yaw, 0 * yaw, np.sin(yaw / 2)), -1),
             "root_rate": np.zeros((n, 3)), "foot_force": force, "foot_vel": np.zeros((n, 2, 3)),
             "fell": (np.arange(n) == a + 100) & fall}
@@ -50,6 +52,7 @@ def test_each_fault_is_named():
         "moves off the spot": walk((0, 0, 0.6), (0, 0, 0.6), creep=(-0.1, 0)),
         "sideways creep": walk((0.6, 0, 0), (0.6, 0.04, 0)),
         "heading drift": walk((0.6, 0, 0), (0.6, 0, 0.01)),
+        "arms swing out": walk((0.6, 0, 0), (0.6, 0, 0), arm_deg=-34.0),
         "late stop": walk((0.6, 0, 0), (0.6, 0, 0), stop_late=2.0),
         "late start": walk((0, 0, 0.3), (0, 0, 0)),
         "does not stand still": walk((0, 0, 0), (0, 0.01, 0)),
