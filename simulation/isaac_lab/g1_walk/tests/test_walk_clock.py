@@ -1,0 +1,66 @@
+import torch
+
+from simulation.isaac_lab.g1_walk import clock
+
+DT = 0.02
+
+
+def run(commands, start_right):
+    """Phase and moving flag over a sequence of single-robot commands."""
+    phase, moving = torch.zeros(1), torch.zeros(1, dtype=torch.bool)
+    out = []
+    for command in commands:
+        now = clock.is_moving(torch.tensor([command]))
+        phase = clock.advance_phase(phase, now, moving, torch.tensor([start_right]), DT)
+        moving = now
+        out.append((float(phase), clock.scheduled_stance(phase, moving)[0].tolist(),
+                    clock.clock_signal(phase, moving)[0]))
+    return out
+
+
+def test_standing_shows_no_clock_and_wants_both_feet_down():
+    for _, stance, signal in run([(0.0, 0.0, 0.0), (0.02, 0.0, 0.03)], False):
+        assert stance == [True, True]
+        assert signal.abs().sum() == 0.0
+
+
+def test_a_move_starts_with_the_drawn_foot_within_a_tenth_of_a_second():
+    for start_right, first in ((False, [False, True]), (True, [True, False])):
+        steps = run([(0.0, 0.0, 0.3)] * 10, start_right)
+        lifted = next(k for k, (_, stance, _) in enumerate(steps) if stance != [True, True])
+        assert steps[0][1] == [True, True] and lifted * DT <= 0.1
+        assert steps[lifted][1] == first
+
+
+def test_mirrored_starts_have_negated_signals():
+    left, right = run([(0.5, 0.0, 0.0)] * 40, False), run([(0.5, 0.0, 0.0)] * 40, True)
+    for a, b in zip(left, right):
+        assert torch.allclose(a[2], -b[2], atol=1e-5)
+        assert a[1] == b[1][::-1]
+
+
+def test_commands_stay_in_range_and_every_mode_occurs():
+    torch.manual_seed(0)
+    c = clock.sample_commands(20000, (0.15, 0.30, 0.25, 0.10, 0.20), (-0.4, 1.1), 0.3, 0.8)
+    assert c[:, 0].min() >= -0.4 and c[:, 0].max() <= 1.1
+    assert c[:, 1].abs().max() <= 0.3 and c[:, 2].abs().max() <= 0.8
+    still = (c == 0).all(dim=1).float().mean()
+    turn = ((c[:, :2] == 0).all(dim=1) & (c[:, 2] != 0)).float().mean()
+    assert 0.15 < still < 0.24 and 0.21 < turn < 0.27
+    assert ((c != 0).all(dim=1)).float().mean() > 0.18
+
+
+def test_cycle_mean_ignores_sway_but_keeps_drift():
+    mean = clock.CycleMean(1, 1, DT)
+    t = torch.arange(100) * DT
+    for value in 0.05 + 0.2 * torch.sin(2 * torch.pi * t / clock.PERIOD_S):
+        mean.push(value.view(1, 1))
+    assert abs(float(mean.mean()) - 0.05) < 1e-4
+    mean.reset(torch.tensor([0]))
+    mean.push(torch.tensor([[0.3]]))
+    assert abs(float(mean.mean()) - 0.3) < 1e-6
+
+
+def test_ramp_is_held_at_its_end():
+    assert clock.ramp(0.2, 0.8, 0.0) == 0.2
+    assert abs(clock.ramp(0.2, 0.8, 5.0) - 0.8) < 1e-9

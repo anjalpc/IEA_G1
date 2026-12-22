@@ -1,0 +1,111 @@
+"""Flat walking task: Unitree's G1 velocity task with a gait clock, commands
+that practise turning, starts and stops, and accurate speed tracking.
+
+Import only after Isaac Lab's AppLauncher has started.
+"""
+from __future__ import annotations
+
+import importlib
+import os
+from pathlib import Path
+
+import isaaclab.sim as sim_utils
+from isaaclab.managers import EventTermCfg as EventTerm
+from isaaclab.managers import ObservationTermCfg as ObsTerm
+from isaaclab.managers import RewardTermCfg as RewTerm
+from isaaclab.managers import SceneEntityCfg
+from isaaclab.utils import configclass
+
+from ..g1_stairs.robot_cfg import G1_STAIRS_ROBOT_CFG
+from . import mdp
+
+_UPSTREAM = importlib.import_module(
+    "unitree_rl_lab.tasks.locomotion.robots.g1.29dof.velocity_env_cfg"
+)
+UNITREE_ONNX = str(Path(os.environ.get("UNITREE_RL_LAB_ROOT", "/workspace/unitree_rl_lab"))
+                   / "deploy/robots/g1_29dof/config/policy/velocity/v0/exported/policy.onnx")
+FEET = ["left_ankle_roll_link", "right_ankle_roll_link"]
+
+
+@configclass
+class WalkCommandsCfg:
+    base_velocity = mdp.WalkCommandCfg(
+        asset_name="robot",
+        resampling_time_range=(3.0, 6.0),
+        rel_standing_envs=0.0,                        # standing is one of the shares
+        heading_command=False,
+        debug_vis=False,
+        # Not sampled (see shares); documents the trained limits.
+        ranges=mdp.WalkCommandCfg.Ranges(
+            lin_vel_x=(-0.4, 1.1), lin_vel_y=(-0.4, 0.4), ang_vel_z=(-0.8, 0.8)),
+    )
+
+
+@configclass
+class WalkObservationsCfg(_UPSTREAM.ObservationsCfg):
+    """Unitree's observations with the gait clock appended last."""
+
+    @configclass
+    class PolicyCfg(_UPSTREAM.ObservationsCfg.PolicyCfg):
+        gait_clock = ObsTerm(func=mdp.gait_clock)
+
+    @configclass
+    class CriticCfg(_UPSTREAM.ObservationsCfg.CriticCfg):
+        gait_clock = ObsTerm(func=mdp.gait_clock)
+
+    policy: PolicyCfg = PolicyCfg()
+    critic: CriticCfg = CriticCfg()
+
+
+@configclass
+class WalkRewardsCfg(_UPSTREAM.RewardsCfg):
+    """Unitree's rewards. Its own tracking terms stay as the broad pull; they
+    pay 85 % at 0.2 rad/s turn error, so narrow terms on the cycle mean are
+    added. Its 0.8 s gait term is replaced by our clock."""
+
+    gait = RewTerm(func=mdp.follow_clock, weight=0.5, params={
+        "sensor_cfg": SceneEntityCfg("contact_forces", body_names=FEET, preserve_order=True)})
+    track_cycle_velocity = RewTerm(func=mdp.track_cycle_velocity, weight=1.0, params={"std": 0.15})
+    track_cycle_turn = RewTerm(func=mdp.track_cycle_turn, weight=1.0, params={"std": 0.15})
+    differs_from_unitree = RewTerm(func=mdp.differs_from_unitree, weight=-0.5, params={"onnx_path": UNITREE_ONNX})
+
+
+@configclass
+class WalkEventsCfg(_UPSTREAM.EventCfg):
+    """Unitree's randomisation (mass, pushes) with friction per robot and the
+    BrainCo hands: 0.39 kg each (URDF) against about 0.17 kg of rubber hand."""
+
+    physics_material = EventTerm(func=mdp.friction_per_robot, mode="startup",
+                                 params={"friction_range": (0.3, 1.0)})
+    hand_mass = EventTerm(func=_UPSTREAM.mdp.randomize_rigid_body_mass, mode="startup", params={
+        "asset_cfg": SceneEntityCfg("robot", body_names=".*_wrist_yaw_link"),
+        "mass_distribution_params": (0.0, 0.3), "operation": "add"})
+
+
+@configclass
+class WalkCurriculumCfg:
+    """None: the command term widens its own turn and sideways ranges."""
+
+
+@configclass
+class WalkEnvCfg(_UPSTREAM.RobotEnvCfg):
+    observations: WalkObservationsCfg = WalkObservationsCfg()
+    commands: WalkCommandsCfg = WalkCommandsCfg()
+    rewards: WalkRewardsCfg = WalkRewardsCfg()
+    events: WalkEventsCfg = WalkEventsCfg()
+    curriculum: WalkCurriculumCfg = WalkCurriculumCfg()
+
+    def __post_init__(self):
+        super().__post_init__()
+        self.scene.robot = G1_STAIRS_ROBOT_CFG.replace(prim_path="{ENV_REGEX_NS}/Robot")
+        self.scene.terrain.terrain_type = "plane"
+        self.scene.terrain.terrain_generator = None
+        self.scene.terrain.visual_material = sim_utils.PreviewSurfaceCfg(diffuse_color=(0.35, 0.37, 0.40))
+        self.scene.height_scanner = None
+
+
+def nominal(cfg: WalkEnvCfg) -> None:
+    """Perfect world for tests: no randomisation, pushes or sensor noise."""
+    for name in ("physics_material", "add_base_mass", "hand_mass", "push_robot"):
+        setattr(cfg.events, name, None)
+    cfg.observations.policy.enable_corruption = False

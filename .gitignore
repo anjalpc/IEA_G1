@@ -60,3 +60,6 @@ events.out.tfevents.*
 
 # G1 stair experiment artifacts
 /experiments/g1_stairs/archive/
+
+# Flat walker outputs
+/experiments/g1_walk/
