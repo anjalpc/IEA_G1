@@ -104,27 +104,30 @@ def track_cycle_turn(env, std: float) -> torch.Tensor:
     return torch.exp(-error.square() / std**2)
 
 
-class lifts_feet(ManagerTermBase):
-    """1 minus the missing foot height, as a share of the target, at every
-    moment of the scheduled swing. The lowest point of the sole counts, and
-    more height than wanted pays nothing. The target grows from ``start`` to
-    ``height`` over the first ``ramp_steps`` of a launch."""
+def _lowest_sole(env, asset_cfg) -> torch.Tensor:
+    """[N, 2] height of the lowest point of each sole over the flat ground."""
+    data = env.scene[asset_cfg.name].data
+    _, bounds, _ = sole_state(*(x[:, asset_cfg.body_ids] for x in (
+        data.body_pos_w, data.body_quat_w, data.body_lin_vel_w, data.body_ang_vel_w)))
+    return bounds[..., 4]
 
-    def __init__(self, cfg, env):
-        super().__init__(cfg, env)
-        self.first_step = None
 
-    def __call__(self, env, asset_cfg, height: float, start: float, ramp_steps: int) -> torch.Tensor:
-        if self.first_step is None:
-            self.first_step = env.common_step_counter
-        target = clock.ramp(start, height, (env.common_step_counter - self.first_step) / ramp_steps)
-        data = env.scene[asset_cfg.name].data
-        _, bounds, _ = sole_state(*(x[:, asset_cfg.body_ids] for x in (
-            data.body_pos_w, data.body_quat_w, data.body_lin_vel_w, data.body_ang_vel_w)))
-        lowest = bounds[..., 4]
-        term = _command(env)
-        missing = (target * clock.swing_height(term.phase, term.moving) - lowest).clamp_min(0.0)
-        return 1.0 - missing.sum(dim=-1) / target
+def lifts_feet(env, asset_cfg) -> torch.Tensor:
+    """1 minus the missing foot height, as a share of the wanted height, at
+    every moment of the scheduled swing. The wanted height follows the length
+    of the commanded step, and more than that pays nothing."""
+    term = _command(env)
+    height = clock.step_height(term.command)[:, None]
+    missing = (height * clock.swing_height(term.phase, term.moving) - _lowest_sole(env, asset_cfg)).clamp_min(0.0)
+    return 1.0 - (missing / height).sum(dim=-1)
+
+
+def hard_landing(env, asset_cfg) -> torch.Tensor:
+    """Squared downward speed of each foot, counted only close to the ground
+    (a third at 1 cm, a twentieth at 3 cm)."""
+    down = env.scene[asset_cfg.name].data.body_lin_vel_w[:, asset_cfg.body_ids, 2].clamp_max(0.0)
+    near = torch.exp(-_lowest_sole(env, asset_cfg).clamp_min(0.0) / 0.01)
+    return (down.square() * near).sum(dim=-1)
 
 
 def body_sway(env) -> torch.Tensor:

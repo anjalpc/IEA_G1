@@ -47,6 +47,14 @@ def scheduled_stance(phase, moving):
     return (feet < STANCE_FRACTION) | ~moving[:, None]
 
 
+def step_height(command):
+    """[N] wanted space under the foot at mid-swing: 1.5 cm for stepping on the
+    spot, growing with the length of the step to 3 cm from 0.5 m/s. A turn
+    moves each foot on a circle of about 0.12 m around the body."""
+    speed = command[:, :2].norm(dim=-1) + 0.12 * command[:, 2].abs()
+    return 0.015 + 0.015 * (speed / 0.5).clamp_max(1.0)
+
+
 def swing_height(phase, moving):
     """[N, 2] (left, right): 0 on the ground, 1 at mid-swing, with a soft start
     and end so that lift-off and landing stay gentle."""

@@ -72,3 +72,8 @@ def test_swing_height_follows_the_swinging_foot_softly():
     assert height[stance].abs().max() < 1e-6 and height.max() > 0.99
     assert (height[1:] - height[:-1]).abs().max() < 0.1        # no jump at lift-off or landing
     assert clock.swing_height(phase, ~moving).abs().max() == 0.0
+
+
+def test_step_height_grows_with_the_step_and_not_beyond_three_centimetres():
+    height = clock.step_height(torch.tensor([[0.1, 0, 0], [0, -0.3, 0], [0, 0, 0.6], [0.5, 0, 0], [1.0, 0.3, -0.8]]))
+    assert torch.allclose(height, torch.tensor([0.018, 0.024, 0.01716, 0.03, 0.03]), atol=1e-5)

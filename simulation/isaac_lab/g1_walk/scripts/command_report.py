@@ -27,7 +27,7 @@ ARM_SWING_DEG = 20.0
 # Lowest point of the sole at the top of the swing (geometry: g1_stairs/contracts.py).
 SOLE_M = np.array([(-0.05, 0.025, -0.03), (-0.05, -0.025, -0.03), (0.12, 0.03, -0.03), (0.12, -0.03, -0.03)])
 SOLE_RADIUS_M = 0.005
-FOOT_SPACE_M = 0.02
+FOOT_SPACE_M = 0.015
 
 
 def heading(quat):
