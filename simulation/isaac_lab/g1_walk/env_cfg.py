@@ -65,6 +65,13 @@ class WalkRewardsCfg(_UPSTREAM.RewardsCfg):
 
     gait = RewTerm(func=mdp.follow_clock, weight=0.5, params={
         "sensor_cfg": SceneEntityCfg("contact_forces", body_names=FEET, preserve_order=True)})
+    # Unitree's term pays 92 % for a foot that never leaves the ground, so slow
+    # walking had 1 cm of space under the sole (20261222 calm run).
+    feet_clearance = RewTerm(func=mdp.lifts_feet, weight=2.0, params={
+        "asset_cfg": SceneEntityCfg("robot", body_names=FEET, preserve_order=True),
+        "height": 0.03, "start": 0.01, "ramp_steps": 24 * 500})
+    # Unitree's -0.05 on tilting alone cost under 0.01 per second.
+    base_angular_velocity = RewTerm(func=mdp.body_sway, weight=-0.5)
     track_cycle_velocity = RewTerm(func=mdp.track_cycle_velocity, weight=1.0, params={"std": 0.15})
     track_cycle_turn = RewTerm(func=mdp.track_cycle_turn, weight=1.0, params={"std": 0.15})
     # -0.5 cost only 0.011 per second in the first run (20261222 gate, model

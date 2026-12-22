@@ -64,3 +64,11 @@ def test_cycle_mean_ignores_sway_but_keeps_drift():
 def test_ramp_is_held_at_its_end():
     assert clock.ramp(0.2, 0.8, 0.0) == 0.2
     assert abs(clock.ramp(0.2, 0.8, 5.0) - 0.8) < 1e-9
+
+
+def test_swing_height_follows_the_swinging_foot_softly():
+    phase, moving = torch.linspace(0.0, 0.99, 100), torch.ones(100, dtype=torch.bool)
+    height, stance = clock.swing_height(phase, moving), clock.scheduled_stance(phase, moving)
+    assert height[stance].abs().max() < 1e-6 and height.max() > 0.99
+    assert (height[1:] - height[:-1]).abs().max() < 0.1        # no jump at lift-off or landing
+    assert clock.swing_height(phase, ~moving).abs().max() == 0.0

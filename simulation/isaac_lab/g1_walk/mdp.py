@@ -13,6 +13,7 @@ from isaaclab.managers import ManagerTermBase
 from isaaclab.utils import configclass
 from isaaclab.utils.math import quat_apply_inverse, yaw_quat
 
+from ..g1_stairs.footsteps.sole import sole_state
 from ..g1_stairs.footsteps.symmetry import TEACHER_WIDTH, mirror_teacher_obs
 from ..g1_stairs.residual.initialization import load_frozen_unitree_actor
 from . import clock
@@ -101,6 +102,36 @@ def track_cycle_velocity(env, std: float) -> torch.Tensor:
 def track_cycle_turn(env, std: float) -> torch.Tensor:
     error = _command(env).velocity_error.mean()[:, 2]
     return torch.exp(-error.square() / std**2)
+
+
+class lifts_feet(ManagerTermBase):
+    """1 minus the missing foot height, as a share of the target, at every
+    moment of the scheduled swing. The lowest point of the sole counts, and
+    more height than wanted pays nothing. The target grows from ``start`` to
+    ``height`` over the first ``ramp_steps`` of a launch."""
+
+    def __init__(self, cfg, env):
+        super().__init__(cfg, env)
+        self.first_step = None
+
+    def __call__(self, env, asset_cfg, height: float, start: float, ramp_steps: int) -> torch.Tensor:
+        if self.first_step is None:
+            self.first_step = env.common_step_counter
+        target = clock.ramp(start, height, (env.common_step_counter - self.first_step) / ramp_steps)
+        data = env.scene[asset_cfg.name].data
+        _, bounds, _ = sole_state(*(x[:, asset_cfg.body_ids] for x in (
+            data.body_pos_w, data.body_quat_w, data.body_lin_vel_w, data.body_ang_vel_w)))
+        lowest = bounds[..., 4]
+        term = _command(env)
+        missing = (target * clock.swing_height(term.phase, term.moving) - lowest).clamp_min(0.0)
+        return 1.0 - missing.sum(dim=-1) / target
+
+
+def body_sway(env) -> torch.Tensor:
+    """Squared tilting rates, plus the turning rate that was not commanded.
+    The cycle-mean turn reward cannot see a twist to and fro with every step."""
+    rate = env.scene["robot"].data.root_ang_vel_b
+    return rate[:, :2].square().sum(dim=-1) + (rate[:, 2] - _command(env).command[:, 2]).square()
 
 
 class differs_from_unitree(ManagerTermBase):

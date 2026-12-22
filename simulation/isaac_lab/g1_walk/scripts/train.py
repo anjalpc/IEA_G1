@@ -38,10 +38,9 @@ def main() -> None:
     from rsl_rl.runners import OnPolicyRunner
 
     from simulation.isaac_lab.g1_stairs.residual.initialization import initialize_actor_from_unitree_onnx
-    from simulation.isaac_lab.g1_stairs.training.resume import cap_action_noise_std
     from simulation.isaac_lab.g1_walk.agent_cfg import WalkPPORunnerCfg
     from simulation.isaac_lab.g1_walk.env_cfg import UNITREE_ONNX, WalkEnvCfg
-    from simulation.isaac_lab.g1_walk.policy import JOINT_PERMUTATION, CriticWarmUp, export_onnx, make_symmetric
+    from simulation.isaac_lab.g1_walk.policy import CriticWarmUp, export_onnx, make_symmetric
 
     if args.resume and not args.resume.is_file():
         raise FileNotFoundError(args.resume)
@@ -60,12 +59,9 @@ def main() -> None:
     if args.resume:
         runner.load(str(args.resume))
         runner.alg.learning_rate = runner.alg.optimizer.param_groups[0]["lr"]
-        before, after = cap_action_noise_std(runner.alg.policy, agent_cfg.policy.init_noise_std, JOINT_PERMUTATION)
-        # The optimiser still remembers the push of the old entropy bonus.
+        # Fresh exploration for a new goal; it shrinks again during training.
+        runner.alg.policy.std.data.fill_(agent_cfg.policy.init_noise_std)
         runner.alg.optimizer.state.pop(runner.alg.policy.std, None)
-        print(f"[INFO] Exploration noise, mean over joints: {sum(before) / len(before):.3f} in the checkpoint, "
-              f"{sum(after) / len(after):.3f} now", flush=True)
-        env.unwrapped.common_step_counter = runner.current_learning_iteration * agent_cfg.num_steps_per_env
     else:
         initialize_actor_from_unitree_onnx(runner, start)
     make_symmetric(runner.alg.policy)

@@ -14,7 +14,7 @@ class WalkPPORunnerCfg(RslRlOnPolicyRunnerCfg):
     experiment_name = "g1_walk"
     obs_groups = {"policy": ["policy"], "critic": ["critic"]}
     policy = RslRlPpoActorCriticCfg(
-        init_noise_std=0.2,          # Unitree's 1.0 is for training from scratch
+        init_noise_std=0.2,          # of every launch; Unitree's 1.0 is for training from scratch
         actor_obs_normalization=False,
         critic_obs_normalization=False,
         actor_hidden_dims=[512, 256, 128],

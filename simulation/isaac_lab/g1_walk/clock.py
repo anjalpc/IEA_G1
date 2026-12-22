@@ -47,6 +47,14 @@ def scheduled_stance(phase, moving):
     return (feet < STANCE_FRACTION) | ~moving[:, None]
 
 
+def swing_height(phase, moving):
+    """[N, 2] (left, right): 0 on the ground, 1 at mid-swing, with a soft start
+    and end so that lift-off and landing stay gentle."""
+    feet = torch.stack((phase, (phase + 0.5) % 1.0), dim=-1)
+    swing = ((feet - STANCE_FRACTION) / (1.0 - STANCE_FRACTION)).clamp(0.0, 1.0)
+    return torch.sin(math.pi * swing).square() * moving[:, None]
+
+
 def ramp(start: float, end: float, progress: float) -> float:
     return start + (end - start) * min(max(progress, 0.0), 1.0)
 

@@ -24,11 +24,23 @@ SYMMETRY = 0.05
 # about 10 deg; the 20261222 style run threw them out by up to 56 deg at starts and stops.
 ARMS = [11, 12, 15, 16, *range(19, 29)]
 ARM_SWING_DEG = 20.0
+# Lowest point of the sole at the top of the swing (geometry: g1_stairs/contracts.py).
+SOLE_M = np.array([(-0.05, 0.025, -0.03), (-0.05, -0.025, -0.03), (0.12, 0.03, -0.03), (0.12, -0.03, -0.03)])
+SOLE_RADIUS_M = 0.005
+FOOT_SPACE_M = 0.02
 
 
 def heading(quat):
     w, x, y, z = np.moveaxis(quat, -1, 0)
     return np.unwrap(np.arctan2(2 * (w * z + x * y), 1 - 2 * (y * y + z * z)), axis=0)
+
+
+def sole_height(position, quat):
+    """Height of the lowest point of each sole over the flat ground at 0."""
+    w, x, y, z = np.moveaxis(quat[..., None, :], -1, 0)
+    points = (2 * (x * z - w * y) * SOLE_M[:, 0] + 2 * (y * z + w * x) * SOLE_M[:, 1]
+              + (1 - 2 * (x * x + y * y)) * SOLE_M[:, 2])
+    return position[..., 2] + points.min(axis=-1) - SOLE_RADIUS_M
 
 
 def measure(s):
@@ -54,6 +66,7 @@ def measure(s):
     last = np.where(tail.any(axis=0), (len(tail) - tail[::-1].argmax(axis=0)) * dt, 0.0)
     arms = np.degrees(s["joint_pos"][:, :, ARMS])
     out = {
+        "space": np.percentile(sole_height(s["foot_pos"][steady], s["foot_quat"][steady]), 98, axis=0).min(axis=-1),
         "arms": np.abs(arms[begin:] - arms[begin - 1]).max(axis=(0, 2)),
         "vx": vx[steady].mean(axis=0), "vy": vy[steady].mean(axis=0),
         "wz": (yaw[steady.stop - 1] - yaw[steady.start]) / span,
@@ -85,6 +98,8 @@ def judge(command, fell, m, falls_only=False):
         if np.isfinite(m["start"]).any() or worst(m["drift"]) > 0.03:
             fails.append("does not stand still")
         return fails
+    if np.nanmin(m["space"]) < FOOT_SPACE_M:
+        fails.append("feet too low")
     mean = np.array([np.nanmean(m[k]) for k in ("vx", "vy", "wz")])
     relative = (0.10, 0.15, 0.15)
     for k, (name, want) in enumerate(zip(("forward", "sideways", "turn"), command)):
@@ -108,9 +123,9 @@ def judge(command, fell, m, falls_only=False):
 def report(s) -> str:
     commands, fell, m = measure(s)
     lines = ["command (m/s, m/s, rad/s)   robots falls |  forward sideways  turn   | heading   drift  start  stop |"
-             "  sway  force slide  arms | result",
+             "  sway  force slide  arms  foot | result",
              "                                          |   m/s     m/s    rad/s  | deg/s max m max  s max  s max |"
-             " deg/s    N   m/s   deg |"]
+             " deg/s    N   m/s   deg    cm |"]
     summary, passed = {}, 0
     order = list(dict.fromkeys(tuple(c) for c in commands.astype(float).round(3).tolist()))
     for command in order:
@@ -125,7 +140,7 @@ def report(s) -> str:
         a, w = (lambda k: np.nanmean(mine[k])), (lambda k: np.nanmax(np.abs(mine[k])) if np.isfinite(mine[k]).any() else np.nan)
         summary[command] = a("wz"), a("vy")
         lines.append(f"{head} | {a('vx'):+7.3f} {a('vy'):+7.3f} {a('wz'):+7.3f} | {np.degrees(w('wz')):7.2f} {w('drift'):7.3f}"
-                     f" {w('start'):6.2f} {w('stop'):5.2f} | {a('sway'):5.1f} {a('force'):6.0f} {a('slide'):5.3f} {w('arms'):5.0f} | "
+                     f" {w('start'):6.2f} {w('stop'):5.2f} | {a('sway'):5.1f} {a('force'):6.0f} {a('slide'):5.3f} {w('arms'):5.0f} {100 * a('space'):5.1f} | "
                      + ("PASS" if not fails else "FAIL " + ", ".join(fails)))
     lines.append("")
     even = True
