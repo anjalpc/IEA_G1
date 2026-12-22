@@ -104,9 +104,9 @@ def report(s) -> str:
              "                                          |   m/s     m/s    rad/s  | deg/s max m max  s max  s max |"
              " deg/s    N   m/s  |"]
     summary, passed = {}, 0
-    order = list(dict.fromkeys(tuple(c) for c in commands.tolist()))
+    order = list(dict.fromkeys(tuple(c) for c in commands.astype(float).round(3).tolist()))
     for command in order:
-        pick = (commands == np.array(command, dtype=commands.dtype)).all(axis=1)
+        pick = np.isclose(commands, command, atol=1e-3).all(axis=1)
         mine = {k: v[pick] for k, v in m.items()}
         fails = judge(commands[pick][0], fell[pick], mine, bool(s.get("randomised", False)))
         passed += not fails

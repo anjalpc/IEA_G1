@@ -67,7 +67,9 @@ class WalkRewardsCfg(_UPSTREAM.RewardsCfg):
         "sensor_cfg": SceneEntityCfg("contact_forces", body_names=FEET, preserve_order=True)})
     track_cycle_velocity = RewTerm(func=mdp.track_cycle_velocity, weight=1.0, params={"std": 0.15})
     track_cycle_turn = RewTerm(func=mdp.track_cycle_turn, weight=1.0, params={"std": 0.15})
-    differs_from_unitree = RewTerm(func=mdp.differs_from_unitree, weight=-0.5, params={"onnx_path": UNITREE_ONNX})
+    # -0.5 cost only 0.011 per second in the first run (20261222 gate, model
+    # 1499): the knees went 6 degrees straighter and the walk looked stiff.
+    differs_from_unitree = RewTerm(func=mdp.differs_from_unitree, weight=-10.0, params={"onnx_path": UNITREE_ONNX})
 
 
 @configclass
