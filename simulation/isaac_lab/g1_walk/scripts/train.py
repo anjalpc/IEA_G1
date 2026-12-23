@@ -25,6 +25,7 @@ parser.add_argument("--iterations", type=int, required=True, help="iterations of
 parser.add_argument("--num_envs", type=int, default=4096)
 parser.add_argument("--seed", type=int, default=42)
 parser.add_argument("--critic_warm_up", type=int, default=100, help="critic-only iterations of a new run")
+parser.add_argument("--noise", type=float, default=0.2, help="exploration at the start of this launch")
 parser.add_argument("--resume", type=Path, help="model_*.pt to continue")
 AppLauncher.add_app_launcher_args(parser)
 args = parser.parse_args()
@@ -49,6 +50,7 @@ def main() -> None:
     env_cfg.seed = agent_cfg.seed = args.seed
     env_cfg.sim.device = agent_cfg.device = args.device
     agent_cfg.max_iterations = args.iterations
+    agent_cfg.policy.init_noise_std = args.noise
 
     run = f"{datetime.now():%Y%m%d_%H%M%S}_{args.name}"
     log_dir = REPO_ROOT / "experiments" / "g1_walk" / "runs" / run

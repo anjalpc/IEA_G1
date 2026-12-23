@@ -81,8 +81,10 @@ class WalkRewardsCfg(_UPSTREAM.RewardsCfg):
     # Twice Unitree's: upper arms and wrists were turned out by up to 7 deg more.
     joint_deviation_arms = RewTerm(func=_UPSTREAM.mdp.joint_deviation_l1, weight=-0.2, params={
         "asset_cfg": SceneEntityCfg("robot", joint_names=[".*_shoulder_.*_joint", ".*_elbow_joint", ".*_wrist_.*"])})
-    track_cycle_velocity = RewTerm(func=mdp.track_cycle_velocity, weight=1.0, params={"std": 0.15})
-    track_cycle_turn = RewTerm(func=mdp.track_cycle_turn, weight=1.0, params={"std": 0.15})
+    # With a width of 0.15 a steady creep of 1 cm/s cost under 1 % (20261223
+    # steady run: 11 cm off the spot in 9 s of turning, up to 0.7 deg/s sideways).
+    track_cycle_velocity = RewTerm(func=mdp.track_cycle_velocity, weight=2.0, params={"std": 0.05})
+    track_cycle_turn = RewTerm(func=mdp.track_cycle_turn, weight=2.0, params={"std": 0.03})
     # -0.5 cost only 0.011 per second in the first run (20261222 gate, model
     # 1499): the knees went 6 degrees straighter and the walk looked stiff.
     differs_from_unitree = RewTerm(func=mdp.differs_from_unitree, weight=-10.0, params={"onnx_path": UNITREE_ONNX})
