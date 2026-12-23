@@ -18,10 +18,13 @@ from ..g1_stairs.footsteps.sole import sole_state
 from ..g1_stairs.footsteps.symmetry import TEACHER_WIDTH, mirror_teacher_obs
 from ..g1_stairs.residual.initialization import load_frozen_unitree_actor
 from . import clock
-from .policy import ACTION_LIMIT, symmetric_mean
+from .policy import symmetric_mean
 
 LONG_AGO = 1.0e6
 HISTORY = 5                      # frames the policy sees
+# Largest wrong last action shown in training. At the action limit of 5 it tipped
+# the robot over in 10 % of the episodes, which spoiled the 20261223 final run.
+BURST_LIMIT = 1.5
 
 
 class WalkCommand(UniformVelocityCommand):
@@ -105,11 +108,11 @@ def gait_clock(env) -> torch.Tensor:
 
 def last_action(env) -> torch.Tensor:
     """The policy's own last action. In training a robot now and then sees 1 to 5
-    frames of random values up to the action limit instead. Nothing else in
-    training shows such values, so whether the walk settled from them was luck
+    frames of random values instead. Nothing else in training shows such
+    values, so whether the walk settled from them was luck
     (20261223 accurate run: 11 % did not within 3 s; the run before: 3 %)."""
     action = env.action_manager.action
-    size = ACTION_LIMIT * torch.rand(len(action), 1, device=action.device)
+    size = BURST_LIMIT * torch.rand(len(action), 1, device=action.device)
     wrong = size * (2.0 * torch.rand_like(action) - 1.0).sign()
     return torch.where(_command(env).burst_steps[:, None] > 0, wrong, action)
 
