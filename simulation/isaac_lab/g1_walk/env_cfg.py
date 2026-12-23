@@ -47,6 +47,7 @@ class WalkObservationsCfg(_UPSTREAM.ObservationsCfg):
 
     @configclass
     class PolicyCfg(_UPSTREAM.ObservationsCfg.PolicyCfg):
+        last_action = ObsTerm(func=mdp.last_action)
         gait_clock = ObsTerm(func=mdp.gait_clock)
 
     @configclass
@@ -83,8 +84,10 @@ class WalkRewardsCfg(_UPSTREAM.RewardsCfg):
         "asset_cfg": SceneEntityCfg("robot", joint_names=[".*_shoulder_.*_joint", ".*_elbow_joint", ".*_wrist_.*"])})
     # With a width of 0.15 a steady creep of 1 cm/s cost under 1 % (20261223
     # steady run: 11 cm off the spot in 9 s of turning, up to 0.7 deg/s sideways).
-    track_cycle_velocity = RewTerm(func=mdp.track_cycle_velocity, weight=2.0, params={"std": 0.05})
-    track_cycle_turn = RewTerm(func=mdp.track_cycle_turn, weight=2.0, params={"std": 0.03})
+    # Weight 2 with 0.05 and 0.03 fixed that, but its ups and downs after pushes
+    # drowned the arm and lean costs (20261223 accurate run).
+    track_cycle_velocity = RewTerm(func=mdp.track_cycle_velocity, weight=1.5, params={"std": 0.07})
+    track_cycle_turn = RewTerm(func=mdp.track_cycle_turn, weight=1.5, params={"std": 0.04})
     # -0.5 cost only 0.011 per second in the first run (20261222 gate, model
     # 1499): the knees went 6 degrees straighter and the walk looked stiff.
     differs_from_unitree = RewTerm(func=mdp.differs_from_unitree, weight=-10.0, params={"onnx_path": UNITREE_ONNX})
@@ -97,6 +100,8 @@ class WalkEventsCfg(_UPSTREAM.EventCfg):
 
     physics_material = EventTerm(func=mdp.friction_per_robot, mode="startup",
                                  params={"friction_range": (0.3, 1.0)})
+    push_robot = EventTerm(func=mdp.push, mode="interval", interval_range_s=(5.0, 5.0),
+                           params={"velocity_range": {"x": (-0.5, 0.5), "y": (-0.5, 0.5)}})
     hand_mass = EventTerm(func=_UPSTREAM.mdp.randomize_rigid_body_mass, mode="startup", params={
         "asset_cfg": SceneEntityCfg("robot", body_names=".*_wrist_yaw_link"),
         "mass_distribution_params": (0.0, 0.3), "operation": "add"})

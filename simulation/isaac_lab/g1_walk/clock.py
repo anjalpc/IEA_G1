@@ -13,14 +13,16 @@ import torch
 
 # Unitree's own rhythm in the replays of 2026-12-21: 0.56, 0.58 and 0.60 s at
 # 0.3, 0.6 and 1.0 m/s; feet on the ground 73, 65 and 61 % of the time.
-PERIOD_S = 0.58
+# Must be an even number of 0.02 s control steps. 0.58 s is 29: one foot always
+# got a control step more than the other, and the walk turned by up to 0.5 deg/s.
+PERIOD_S = 0.60
 STANCE_FRACTION = 0.62
 # A move starts just before one foot's lift-off: left at 0.5, right at 0.0.
 START_PHASES = (0.5, 0.0)
 # Below both limits the command means "stand still" (joystick noise).
 MIN_SPEED_MPS = 0.05
 MIN_TURN_RADPS = 0.05
-MODES = ("stand", "forward", "turn", "sideways", "mixed")
+MODES = ("stand", "forward", "backward", "turn", "sideways", "mixed")
 
 
 def is_moving(command: torch.Tensor) -> torch.Tensor:
@@ -69,14 +71,16 @@ def ramp(start: float, end: float, progress: float) -> float:
 
 def sample_commands(n, shares, forward, lateral, turn, device="cpu"):
     """[n, 3] commands (vx, vy, wz). ``shares`` follows MODES; ``lateral`` and
-    ``turn`` are symmetric limits."""
+    ``turn`` are symmetric limits. "forward" and "mixed" draw from the whole
+    ``forward`` range, "backward" only from its negative part."""
     mode = torch.multinomial(torch.tensor(shares, dtype=torch.float32, device=device), n, replacement=True)
     vx = torch.empty(n, device=device).uniform_(*forward)
     vy = torch.empty(n, device=device).uniform_(-lateral, lateral)
     wz = torch.empty(n, device=device).uniform_(-turn, turn)
-    mixed = mode == MODES.index("mixed")
+    mixed, backward = mode == MODES.index("mixed"), mode == MODES.index("backward")
+    vx = torch.where(backward, torch.empty(n, device=device).uniform_(forward[0], 0.0), vx)
     command = torch.stack((
-        vx * ((mode == MODES.index("forward")) | mixed),
+        vx * ((mode == MODES.index("forward")) | backward | mixed),
         vy * ((mode == MODES.index("sideways")) | mixed),
         wz * ((mode == MODES.index("turn")) | mixed),
     ), dim=-1)

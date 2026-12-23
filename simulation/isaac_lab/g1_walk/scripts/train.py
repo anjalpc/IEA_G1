@@ -61,6 +61,9 @@ def main() -> None:
     if args.resume:
         runner.load(str(args.resume))
         runner.alg.learning_rate = runner.alg.optimizer.param_groups[0]["lr"]
+        # The turn and sideways ranges go on where they were; until 20261223 every
+        # launch began them again at 0.2 rad/s and 0.3 m/s.
+        env.unwrapped.common_step_counter = runner.current_learning_iteration * agent_cfg.num_steps_per_env
         # Fresh exploration for a new goal; it shrinks again during training.
         runner.alg.policy.std.data.fill_(agent_cfg.policy.init_noise_std)
         runner.alg.optimizer.state.pop(runner.alg.policy.std, None)

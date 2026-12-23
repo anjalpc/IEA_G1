@@ -72,6 +72,7 @@ def main() -> None:
     env_cfg.seed = agent_cfg.seed = args.seed
     env_cfg.sim.device = agent_cfg.device = args.device
     env_cfg.commands.base_velocity.scripted = True
+    env_cfg.commands.base_velocity.burst_share = 0.0
     env_cfg.terminations.time_out = None
     if not args.randomised:
         nominal(env_cfg)
