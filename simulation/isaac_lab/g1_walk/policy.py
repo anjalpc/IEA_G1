@@ -21,6 +21,9 @@ from ..g1_stairs.footsteps.symmetry import (
 )
 
 CLOCK_WIDTH = 5 * 2
+# Smallest exploration noise. All three runs that fell below 0.075 lost reward from
+# there on (20261223 accurate, final, final2); the runs above 0.08 kept theirs.
+MIN_STD = 0.1
 POLICY_WIDTH = TEACHER_WIDTH + CLOCK_WIDTH
 # Actions are limited to +-5 (1.25 rad from the default pose) in training, in
 # the command test and in the exported file. The policy sees its own last action,
@@ -55,7 +58,7 @@ class CriticWarmUp:
     right after every update.
     """
 
-    def __init__(self, alg, iterations: int, critic_lr=1.0e-3, actor_lr=1.0e-4, min_std=0.05):
+    def __init__(self, alg, iterations: int, critic_lr=1.0e-3, actor_lr=1.0e-4, min_std=MIN_STD):
         self.alg, self.left, self.actor_lr, self.min_std = alg, iterations, actor_lr, min_std
         self.schedule = alg.schedule
         self.update_ppo = alg.update

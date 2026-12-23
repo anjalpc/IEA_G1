@@ -28,11 +28,17 @@ ARM_SWING_DEG = 20.0
 SOLE_M = np.array([(-0.05, 0.025, -0.03), (-0.05, -0.025, -0.03), (0.12, 0.03, -0.03), (0.12, -0.03, -0.03)])
 SOLE_RADIUS_M = 0.005
 FOOT_SPACE_M = 0.015
+ROCK_DEG = 4.5                  # torso (camera) to and fro sideways; averaged Unitree 3.0 to 3.5
 
 
 def heading(quat):
     w, x, y, z = np.moveaxis(quat, -1, 0)
     return np.unwrap(np.arctan2(2 * (w * z + x * y), 1 - 2 * (y * y + z * z)), axis=0)
+
+
+def side_lean(quat):
+    w, x, y, z = np.moveaxis(quat, -1, 0)
+    return np.arctan2(2 * (w * x + y * z), 1 - 2 * (x * x + y * y))
 
 
 def sole_height(position, quat):
@@ -72,7 +78,8 @@ def measure(s):
         "wz": (yaw[steady.stop - 1] - yaw[steady.start]) / span,
         "drift": np.linalg.norm(place - place[0], axis=-1).max(axis=0),
         "start": start, "stop": last,
-        "sway": np.degrees(np.sqrt((s["root_rate"][steady][..., :2] ** 2).sum(-1).mean(axis=0))),
+        "sway": np.degrees(np.sqrt((s["torso_rate"][steady][..., :2] ** 2).sum(-1).mean(axis=0))),
+        "rock": np.degrees(np.subtract(*np.percentile(side_lean(s["torso_quat"][steady]), (98, 2), axis=0))),
         "force": np.percentile(s["foot_force"][steady][..., 2].max(axis=-1), 99, axis=0),
         "slide": np.where(contact[steady], np.linalg.norm(s["foot_vel"][steady][..., :2], axis=-1), 0.0)
         .mean(axis=(0, 2)),
@@ -100,6 +107,8 @@ def judge(command, fell, m, falls_only=False):
         return fails
     if np.nanmin(m["space"]) < FOOT_SPACE_M:
         fails.append("feet too low")
+    if np.nanmean(m["rock"]) > ROCK_DEG:
+        fails.append("upper body rocks")
     mean = np.array([np.nanmean(m[k]) for k in ("vx", "vy", "wz")])
     relative = (0.10, 0.15, 0.15)
     for k, (name, want) in enumerate(zip(("forward", "sideways", "turn"), command)):
@@ -123,9 +132,9 @@ def judge(command, fell, m, falls_only=False):
 def report(s) -> str:
     commands, fell, m = measure(s)
     lines = ["command (m/s, m/s, rad/s)   robots falls |  forward sideways  turn   | heading   drift  start  stop |"
-             "  sway  force slide  arms  foot | result",
+             "  sway  rock  force slide  arms  foot | result",
              "                                          |   m/s     m/s    rad/s  | deg/s max m max  s max  s max |"
-             " deg/s    N   m/s   deg    cm |"]
+             " deg/s   deg    N   m/s   deg    cm |"]
     summary, passed = {}, 0
     order = list(dict.fromkeys(tuple(c) for c in commands.astype(float).round(3).tolist()))
     for command in order:
@@ -140,7 +149,7 @@ def report(s) -> str:
         a, w = (lambda k: np.nanmean(mine[k])), (lambda k: np.nanmax(np.abs(mine[k])) if np.isfinite(mine[k]).any() else np.nan)
         summary[command] = a("wz"), a("vy")
         lines.append(f"{head} | {a('vx'):+7.3f} {a('vy'):+7.3f} {a('wz'):+7.3f} | {np.degrees(w('wz')):7.2f} {w('drift'):7.3f}"
-                     f" {w('start'):6.2f} {w('stop'):5.2f} | {a('sway'):5.1f} {a('force'):6.0f} {a('slide'):5.3f} {w('arms'):5.0f} {100 * a('space'):5.1f} | "
+                     f" {w('start'):6.2f} {w('stop'):5.2f} | {a('sway'):5.1f} {a('rock'):5.1f} {a('force'):6.0f} {a('slide'):5.3f} {w('arms'):5.0f} {100 * a('space'):5.1f} | "
                      + ("PASS" if not fails else "FAIL " + ", ".join(fails)))
     lines.append("")
     even = True

@@ -25,6 +25,7 @@ _UPSTREAM = importlib.import_module(
 UNITREE_ONNX = str(Path(os.environ.get("UNITREE_RL_LAB_ROOT", "/workspace/unitree_rl_lab"))
                    / "deploy/robots/g1_29dof/config/policy/velocity/v0/exported/policy.onnx")
 FEET = ["left_ankle_roll_link", "right_ankle_roll_link"]
+TRUNK = ["pelvis", "torso_link"]          # the head camera sits on the torso
 
 
 @configclass
@@ -76,9 +77,12 @@ class WalkRewardsCfg(_UPSTREAM.RewardsCfg):
     # Four times Unitree's: 3.5 deg of back lean at speed. The action change
     # stays at Unitree's -0.05: twice that taught the policy to repeat its own
     # last action until the output ran away (20261222 soft run).
-    flat_orientation_l2 = RewTerm(func=_UPSTREAM.mdp.flat_orientation_l2, weight=-20.0)
-    # Unitree's -0.05 on tilting alone cost under 0.01 per second.
-    base_angular_velocity = RewTerm(func=mdp.body_sway, weight=-0.5)
+    flat_orientation_l2 = RewTerm(func=mdp.body_tilt, weight=-20.0, params={
+        "asset_cfg": SceneEntityCfg("robot", body_names=TRUNK)})
+    # With the pelvis alone in these two terms the rocking moved into the torso:
+    # 6.9 deg to the side with every step, Unitree 3.5 (20261223 final2 run).
+    base_angular_velocity = RewTerm(func=mdp.body_sway, weight=-1.5, params={
+        "asset_cfg": SceneEntityCfg("robot", body_names=TRUNK)})
     # Twice Unitree's: upper arms and wrists were turned out by up to 7 deg more.
     joint_deviation_arms = RewTerm(func=_UPSTREAM.mdp.joint_deviation_l1, weight=-0.2, params={
         "asset_cfg": SceneEntityCfg("robot", joint_names=[".*_shoulder_.*_joint", ".*_elbow_joint", ".*_wrist_.*"])})

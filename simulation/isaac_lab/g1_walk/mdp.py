@@ -173,11 +173,21 @@ def hard_landing(env, asset_cfg) -> torch.Tensor:
     return (down.square() * near).sum(dim=-1)
 
 
-def body_sway(env) -> torch.Tensor:
-    """Squared tilting rates, plus the turning rate that was not commanded.
-    The cycle-mean turn reward cannot see a twist to and fro with every step."""
-    rate = env.scene["robot"].data.root_ang_vel_b
-    return rate[:, :2].square().sum(dim=-1) + (rate[:, 2] - _command(env).command[:, 2]).square()
+def body_sway(env, asset_cfg) -> torch.Tensor:
+    """Squared tilting rates of the bodies, plus the turning rate that was not
+    commanded. The cycle-mean turn reward cannot see a twist with every step."""
+    data = env.scene[asset_cfg.name].data
+    rate = quat_apply_inverse(data.body_quat_w[:, asset_cfg.body_ids], data.body_ang_vel_w[:, asset_cfg.body_ids])
+    turn = rate[..., 2] - _command(env).command[:, 2:]
+    return (rate[..., :2].square().sum(dim=-1) + turn.square()).sum(dim=-1)
+
+
+def body_tilt(env, asset_cfg) -> torch.Tensor:
+    """Squared lean of the bodies (Unitree's flat orientation, which sees the pelvis only)."""
+    quat = env.scene[asset_cfg.name].data.body_quat_w[:, asset_cfg.body_ids]
+    down = torch.zeros_like(quat[..., :3])
+    down[..., 2] = -1.0
+    return quat_apply_inverse(quat, down)[..., :2].square().sum(dim=(-1, -2))
 
 
 class differs_from_unitree(ManagerTermBase):

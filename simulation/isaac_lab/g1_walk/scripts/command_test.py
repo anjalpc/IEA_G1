@@ -108,6 +108,7 @@ def main() -> None:
     if list(robot.joint_names) != list(BODY_JOINTS):
         raise RuntimeError("joint order differs from the Unitree policy")
     feet = [robot.body_names.index(name) for name in FEET]
+    torso = robot.body_names.index("torso_link")
     soles = [sensor.body_names.index(name) for name in FEET]
     device = base.device
 
@@ -131,6 +132,7 @@ def main() -> None:
             for key, value in {
                 "command": command, "root_pos": data.root_pos_w, "root_quat": data.root_quat_w,
                 "root_vel": data.root_lin_vel_w, "root_rate": data.root_ang_vel_w,
+                "torso_quat": data.body_quat_w[:, torso], "torso_rate": data.body_ang_vel_w[:, torso],
                 "phase": term.phase, "joint_pos": data.joint_pos, "joint_vel": data.joint_vel,
                 "torque": data.applied_torque, "action": base.action_manager.action,
                 "foot_pos": data.body_pos_w[:, feet], "foot_vel": data.body_lin_vel_w[:, feet],
