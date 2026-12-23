@@ -89,3 +89,5 @@ def test_exported_file_matches_the_policy(tmp_path):
     session = ort.InferenceSession(str(tmp_path / "policy.onnx"))
     out = session.run(None, {"obs": obs["policy"].numpy()})[0]
     assert abs(out - net.act_inference(obs).detach().numpy()).max() < 1e-5
+    far = session.run(None, {"obs": 1e4 * obs["policy"].numpy()})[0]
+    assert abs(far).max() == walk.ACTION_LIMIT

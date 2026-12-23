@@ -91,7 +91,7 @@ def main() -> None:
         env = gym.wrappers.RecordVideo(env, video_folder=str(out), name_prefix=f"{label}_tour",
                                        step_trigger=lambda step: step == 0, video_length=steps - 1,
                                        disable_logger=True)
-    env = RslRlVecEnvWrapper(env)
+    env = RslRlVecEnvWrapper(env, clip_actions=agent_cfg.clip_actions)
     runner = OnPolicyRunner(env, agent_cfg.to_dict(), log_dir=None, device=agent_cfg.device)
     if unitree:
         initialize_actor_from_unitree_onnx(runner, Path(UNITREE_ONNX))

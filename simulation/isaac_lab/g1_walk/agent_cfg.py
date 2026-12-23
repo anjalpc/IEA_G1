@@ -5,6 +5,8 @@ from isaaclab_rl.rsl_rl import (
     RslRlOnPolicyRunnerCfg, RslRlPpoActorCriticCfg, RslRlPpoAlgorithmCfg,
 )
 
+from .policy import ACTION_LIMIT
+
 
 @configclass
 class WalkPPORunnerCfg(RslRlOnPolicyRunnerCfg):
@@ -12,6 +14,7 @@ class WalkPPORunnerCfg(RslRlOnPolicyRunnerCfg):
     max_iterations = 1500
     save_interval = 100
     experiment_name = "g1_walk"
+    clip_actions = ACTION_LIMIT
     obs_groups = {"policy": ["policy"], "critic": ["critic"]}
     policy = RslRlPpoActorCriticCfg(
         init_noise_std=0.2,          # of every launch; Unitree's 1.0 is for training from scratch

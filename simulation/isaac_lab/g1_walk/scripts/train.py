@@ -52,7 +52,7 @@ def main() -> None:
 
     run = f"{datetime.now():%Y%m%d_%H%M%S}_{args.name}"
     log_dir = REPO_ROOT / "experiments" / "g1_walk" / "runs" / run
-    env = RslRlVecEnvWrapper(ManagerBasedRLEnv(cfg=env_cfg))
+    env = RslRlVecEnvWrapper(ManagerBasedRLEnv(cfg=env_cfg), clip_actions=agent_cfg.clip_actions)
     runner = OnPolicyRunner(env, agent_cfg.to_dict(), log_dir=str(log_dir), device=agent_cfg.device)
 
     start = args.resume or Path(UNITREE_ONNX)

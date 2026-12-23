@@ -72,11 +72,15 @@ class WalkRewardsCfg(_UPSTREAM.RewardsCfg):
         "asset_cfg": SceneEntityCfg("robot", body_names=FEET, preserve_order=True)})
     hard_landing = RewTerm(func=mdp.hard_landing, weight=-20.0, params={
         "asset_cfg": SceneEntityCfg("robot", body_names=FEET, preserve_order=True)})
-    # Twice and four times Unitree's: jerky legs, and 3.5 deg of back lean at speed.
-    action_rate = RewTerm(func=_UPSTREAM.mdp.action_rate_l2, weight=-0.1)
+    # Four times Unitree's: 3.5 deg of back lean at speed. The action change
+    # stays at Unitree's -0.05: twice that taught the policy to repeat its own
+    # last action until the output ran away (20261222 soft run).
     flat_orientation_l2 = RewTerm(func=_UPSTREAM.mdp.flat_orientation_l2, weight=-20.0)
     # Unitree's -0.05 on tilting alone cost under 0.01 per second.
     base_angular_velocity = RewTerm(func=mdp.body_sway, weight=-0.5)
+    # Twice Unitree's: upper arms and wrists were turned out by up to 7 deg more.
+    joint_deviation_arms = RewTerm(func=_UPSTREAM.mdp.joint_deviation_l1, weight=-0.2, params={
+        "asset_cfg": SceneEntityCfg("robot", joint_names=[".*_shoulder_.*_joint", ".*_elbow_joint", ".*_wrist_.*"])})
     track_cycle_velocity = RewTerm(func=mdp.track_cycle_velocity, weight=1.0, params={"std": 0.15})
     track_cycle_turn = RewTerm(func=mdp.track_cycle_turn, weight=1.0, params={"std": 0.15})
     # -0.5 cost only 0.011 per second in the first run (20261222 gate, model

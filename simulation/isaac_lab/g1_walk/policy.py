@@ -22,6 +22,10 @@ from ..g1_stairs.footsteps.symmetry import (
 
 CLOCK_WIDTH = 5 * 2
 POLICY_WIDTH = TEACHER_WIDTH + CLOCK_WIDTH
+# Actions are limited to +-5 (1.25 rad from the default pose) in training, in
+# the command test and in the exported file. The policy sees its own last action,
+# so an output without a limit can feed itself; normal walking stays below 4.5.
+ACTION_LIMIT = 5.0
 
 
 def mirror_obs(obs):
@@ -94,7 +98,7 @@ class ExportedPolicy(torch.nn.Module):
         self.net = torch.nn.Sequential(*[copy.deepcopy(module) for module in actor]).cpu()
 
     def forward(self, obs):
-        return symmetric_mean(self.net, obs, mirror_obs)
+        return symmetric_mean(self.net, obs, mirror_obs).clamp(-ACTION_LIMIT, ACTION_LIMIT)
 
 
 def export_onnx(policy, path) -> None:
