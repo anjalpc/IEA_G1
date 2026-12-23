@@ -48,7 +48,7 @@ KEYS = {"friction", "mass", "push", "obs_noise", "stair_offset_m", "height_scan_
         "friction_range", "mass_range_kg", "ramp_iterations", "ramp_start", "fixed_scale",
         "ramp_max", "friction_ramp_iterations", "action_delay_steps",
         "motor_strength_scale", "pd_gain_scale", "com_offset_x_m", "armature_scale",
-        "obs_delay_steps", "delay_random", "delay_ramp_iterations"}
+        "obs_delay_steps", "delay_random", "delay_ramp_iterations", "action_delay_ms"}
 # Patch 110: proprioceptive terms a real robot reads late (joint encoders, IMU).
 SENSOR_TERMS = ("base_ang_vel", "projected_gravity", "joint_pos_rel", "joint_vel_rel")
 STEPS_PER_ITERATION = 24      # agent_cfg.StairPPORunnerCfg.num_steps_per_env
@@ -104,6 +104,14 @@ def validate_domain_cfg(cfg):
     if not 0 <= delay <= 3:
         raise ValueError("action_delay_steps must be in [0, 3]")
     out["action_delay_steps"] = delay
+    # Patch 127: a command delay shorter than one policy step (20 ms), in physics
+    # steps of 5 ms, the same for every robot (the real G1 measured about 5 ms).
+    delay_ms = int(cfg.get("action_delay_ms", 0))
+    if delay_ms not in (0, 5, 10, 15):
+        raise ValueError("action_delay_ms must be 0, 5, 10 or 15 (use action_delay_steps for 20 ms and more)")
+    if delay_ms and delay:
+        raise ValueError("give action_delay_ms or action_delay_steps, not both")
+    out["action_delay_ms"] = delay_ms
     for key in ("motor_strength_scale", "pd_gain_scale"):
         s = float(cfg.get(key, 1.0))
         if not 0.5 <= s <= 1.5:
@@ -145,7 +153,7 @@ def validate_domain_cfg(cfg):
     if delay_ramp < 0 or (delay_ramp and not out["delay_random"]):
         raise ValueError("delay_ramp_iterations must be >= 0 and needs delay_random")
     out["delay_ramp_iterations"] = delay_ramp
-    robot_probe = (delay or obs_delay or com or out["motor_strength_scale"] != 1.0
+    robot_probe = (delay or delay_ms or obs_delay or com or out["motor_strength_scale"] != 1.0
                    or out["pd_gain_scale"] != 1.0 or arm != 1.0)
     if not any(out[k] for k in ("friction", "mass", "push", "obs_noise")) and lo == hi == 0.0 and not robot_probe:
         return None

@@ -20,7 +20,7 @@ def test_validate():
                    "ramp_max": 1.0, "friction_ramp_iterations": 0,
                    "action_delay_steps": 0, "motor_strength_scale": 1.0, "pd_gain_scale": 1.0,
                    "com_offset_x_m": 0.0, "armature_scale": 1.0, "obs_delay_steps": 0,
-                   "delay_random": False, "delay_ramp_iterations": 0}
+                   "delay_random": False, "delay_ramp_iterations": 0, "action_delay_ms": 0}
     legacy_off = {"enabled": False, "rigid_body_material": False, "added_mass": False,
                   "pushes": False, "observation_noise": False, "action_latency": False}
     assert validate_domain_cfg(legacy_off) is None          # every resolved config carries this
@@ -264,6 +264,13 @@ def test_robot_probes_validate_and_switch_randomisation_on():
     assert dr["action_delay_steps"] == 2 and dr["motor_strength_scale"] == 1.0 and not dr["push"]
     assert validate_domain_cfg({"pd_gain_scale": 0.9})["pd_gain_scale"] == 0.9
     for bad in ({"action_delay_steps": 4}, {"motor_strength_scale": 0.4}, {"pd_gain_scale": 1.6}):
+        with pytest.raises(ValueError):
+            validate_domain_cfg(bad)
+
+
+def test_action_delay_ms_validates():
+    assert validate_domain_cfg({"action_delay_ms": 10})["action_delay_ms"] == 10
+    for bad in ({"action_delay_ms": 7}, {"action_delay_ms": 20}, {"action_delay_ms": 5, "action_delay_steps": 1}):
         with pytest.raises(ValueError):
             validate_domain_cfg(bad)
 

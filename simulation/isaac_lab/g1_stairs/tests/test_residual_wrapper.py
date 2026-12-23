@@ -4,6 +4,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import pytest
 import torch
 
 from simulation.isaac_lab.g1_stairs.residual.wrapper import (
@@ -462,3 +463,43 @@ def test_installed_delay_follows_each_robots_drawn_delay():
     for v in (1.0, 2.0):
         term.process_actions(torch.full((2, 1), v))
     assert applied[-1][:, 0].tolist() == [2.0, 1.0]   # robot 0 undelayed, robot 1 one step late
+
+
+@pytest.mark.parametrize("ms, late", [(5, 1), (10, 2), (15, 3)])
+def test_delay_ms_keeps_the_previous_target_for_the_first_physics_steps(ms, late):
+    from types import SimpleNamespace
+    from simulation.isaac_lab.g1_stairs.residual.wrapper import FrozenBalanceResidualWrapper
+
+    class Term:                                    # as Isaac Lab's JointPositionAction
+        def __init__(self):
+            self.sent = []
+
+        def process_actions(self, actions):
+            self._raw_actions = actions
+            self._processed_actions = actions * 1.0
+
+        def apply_actions(self):
+            self.sent.append(self._processed_actions[:, 0].tolist())
+
+    term = Term()
+    env = SimpleNamespace(episode_length_buf=torch.tensor([5, 5]), physics_dt=0.005, step_dt=0.02,
+                          action_manager=SimpleNamespace(get_term=lambda name: term))
+    wrapper = SimpleNamespace(unwrapped=env, _action_delay_ms=ms, _delay_installed=False)
+    FrozenBalanceResidualWrapper._install_delay_ms(wrapper)
+    for k, v in enumerate((1.0, 2.0, 3.0)):
+        env.episode_length_buf = torch.tensor([k + 5, 0 if v == 3.0 else 7])   # robot 1 restarts at the third step
+        term.process_actions(torch.full((2, 1), v))
+        assert term._raw_actions[0, 0] == v                                    # the command itself is not late
+        for _ in range(4):
+            term.apply_actions()
+    assert term.sent[:4] == [[1.0, 1.0]] * 4                                   # nothing earlier to hold
+    assert term.sent[4:8] == [[1.0, 1.0]] * late + [[2.0, 2.0]] * (4 - late)
+    assert term.sent[8:] == [[2.0, 3.0]] * late + [[3.0, 3.0]] * (4 - late)    # no old target after a restart
+
+
+def test_delay_ms_must_fit_the_physics_step():
+    from types import SimpleNamespace
+    from simulation.isaac_lab.g1_stairs.residual.wrapper import FrozenBalanceResidualWrapper
+    env = SimpleNamespace(physics_dt=0.002, step_dt=0.02)
+    with pytest.raises(ValueError):
+        FrozenBalanceResidualWrapper._install_delay_ms(SimpleNamespace(unwrapped=env, _action_delay_ms=5))
