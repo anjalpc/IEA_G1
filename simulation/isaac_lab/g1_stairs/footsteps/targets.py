@@ -194,7 +194,11 @@ def tread_placement_quality(*, sole_bounds, targets, feet, first_riser_x,
     with the x error to TREAD_QUALITY_FLOOR at either physical limit:
     backwards where the heel reaches the TREAD_HEEL_OVERHANG_M acceptance
     limit, forwards where the toe reaches the riser ahead
-    (TOE_CONTACT_REACH_M short of the tread end), and below.
+    (TOE_CONTACT_REACH_M short of the tread end), and below. The first
+    platform target has the same short side, but no riser ahead: long landings
+    are graded as on level ground (patch 129; before, a heel 5 cm past the
+    platform edge paid 0 since patch 92, and half of run H's short landings
+    with a small command delay were on the platform).
 
     Other targets (flat tiles, approach, the ground placement before the
     riser, platform): 1.0 when ``level_radius`` is None; else (patch 72) the
@@ -233,6 +237,8 @@ def tread_placement_quality(*, sole_bounds, targets, feet, first_riser_x,
         zero = (start + tread_depth - TREAD_TOE_ZERO_M - half) - target_x
         long = (1.0 - offset / zero.clamp_min(1e-3)).clamp(0.0, 1.0)
         quality = torch.where(offset > 0, long, quality)
+    level_long = 1.0 - (1.0 - TREAD_QUALITY_FLOOR) * (offset / (level_radius or 0.125)).clamp(0.0, 1.0)
+    quality = torch.where((index == step_count - 1) & (offset > 0), level_long, quality)
     other = torch.ones_like(quality)
     if level_radius is not None:
         c = sole_centre[torch.arange(n, device=sole_centre.device), feet[:, 0].long(), :2]

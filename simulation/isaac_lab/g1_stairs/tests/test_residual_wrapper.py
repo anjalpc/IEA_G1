@@ -483,6 +483,7 @@ def test_delay_ms_keeps_the_previous_target_for_the_first_physics_steps(ms, late
 
     term = Term()
     env = SimpleNamespace(episode_length_buf=torch.tensor([5, 5]), physics_dt=0.005, step_dt=0.02,
+                          _g1_action_delay_ms=torch.tensor([ms, ms]),
                           action_manager=SimpleNamespace(get_term=lambda name: term))
     wrapper = SimpleNamespace(unwrapped=env, _action_delay_ms=ms, _delay_installed=False)
     FrozenBalanceResidualWrapper._install_delay_ms(wrapper)
@@ -495,6 +496,24 @@ def test_delay_ms_keeps_the_previous_target_for_the_first_physics_steps(ms, late
     assert term.sent[:4] == [[1.0, 1.0]] * 4                                   # nothing earlier to hold
     assert term.sent[4:8] == [[1.0, 1.0]] * late + [[2.0, 2.0]] * (4 - late)
     assert term.sent[8:] == [[2.0, 3.0]] * late + [[3.0, 3.0]] * (4 - late)    # no old target after a restart
+
+
+def test_delay_ms_is_read_per_robot():
+    from types import SimpleNamespace
+    from simulation.isaac_lab.g1_stairs.residual.wrapper import FrozenBalanceResidualWrapper
+    sent = []
+    term = SimpleNamespace(apply_actions=lambda: sent.append(term._processed_actions[:, 0].tolist()))
+    term.process_actions = lambda a: setattr(term, "_processed_actions", a * 1.0)
+    env = SimpleNamespace(episode_length_buf=torch.full((4,), 9), physics_dt=0.005, step_dt=0.02,
+                          _g1_action_delay_ms=torch.tensor([0, 5, 10, 15]),
+                          action_manager=SimpleNamespace(get_term=lambda name: term))
+    FrozenBalanceResidualWrapper._install_delay_ms(
+        SimpleNamespace(unwrapped=env, _action_delay_ms=15, _delay_installed=False))
+    for v in (1.0, 2.0):
+        term.process_actions(torch.full((4, 1), v))
+        for _ in range(4):
+            term.apply_actions()
+    assert sent[4:] == [[2, 1, 1, 1], [2, 2, 1, 1], [2, 2, 2, 1], [2, 2, 2, 2]]
 
 
 def test_delay_ms_must_fit_the_physics_step():

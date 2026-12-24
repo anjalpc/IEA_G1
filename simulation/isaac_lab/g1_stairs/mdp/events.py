@@ -36,6 +36,12 @@ With delay_ramp_iterations > 0 a drawn delay is kept with probability rising
 from 0 to 1 over that many iterations (otherwise 0), so the share of delayed
 robots grows gradually. Without delay_random (replay probes) every robot has
 the full delay.
+
+Patch 129: action_delay_ms may be a range [lo, hi] in steps of 5 ms: every
+robot draws its own command delay at each reset. With delay_ramp_iterations the
+size of every delay grows from 0 to the drawn value (not the share of delayed
+robots, as in run J): run H earns less from failing 20 cm climbs at 10 ms than
+from standing still, but more at 5 ms (g1-runK-audit-and-design).
 """
 
 from __future__ import annotations
@@ -105,13 +111,16 @@ def validate_domain_cfg(cfg):
         raise ValueError("action_delay_steps must be in [0, 3]")
     out["action_delay_steps"] = delay
     # Patch 127: a command delay shorter than one policy step (20 ms), in physics
-    # steps of 5 ms, the same for every robot (the real G1 measured about 5 ms).
-    delay_ms = int(cfg.get("action_delay_ms", 0))
-    if delay_ms not in (0, 5, 10, 15):
-        raise ValueError("action_delay_ms must be 0, 5, 10 or 15 (use action_delay_steps for 20 ms and more)")
-    if delay_ms and delay:
+    # steps of 5 ms (the real G1 measured about 5 ms): one number for every robot,
+    # or a range to draw from (patch 129). Stored as (lowest, highest).
+    delay_ms = cfg.get("action_delay_ms", 0)
+    delay_ms = tuple(delay_ms) if isinstance(delay_ms, (list, tuple)) else (delay_ms, delay_ms)
+    if len(delay_ms) != 2 or any(v not in (0, 5, 10, 15) for v in delay_ms) or delay_ms[0] > delay_ms[1]:
+        raise ValueError("action_delay_ms must be 0, 5, 10 or 15, or a range [lo, hi] of them "
+                         "(use action_delay_steps for 20 ms and more)")
+    if delay_ms[1] and delay:
         raise ValueError("give action_delay_ms or action_delay_steps, not both")
-    out["action_delay_ms"] = delay_ms
+    out["action_delay_ms"] = delay_ms = tuple(int(v) for v in delay_ms)
     for key in ("motor_strength_scale", "pd_gain_scale"):
         s = float(cfg.get(key, 1.0))
         if not 0.5 <= s <= 1.5:
@@ -150,10 +159,10 @@ def validate_domain_cfg(cfg):
     if out["delay_random"] and not (delay or obs_delay):
         raise ValueError("delay_random needs action_delay_steps or obs_delay_steps > 0")
     delay_ramp = int(cfg.get("delay_ramp_iterations", 0))
-    if delay_ramp < 0 or (delay_ramp and not out["delay_random"]):
-        raise ValueError("delay_ramp_iterations must be >= 0 and needs delay_random")
+    if delay_ramp < 0 or (delay_ramp and not (out["delay_random"] or delay_ms[1])):
+        raise ValueError("delay_ramp_iterations must be >= 0 and needs delay_random or action_delay_ms")
     out["delay_ramp_iterations"] = delay_ramp
-    robot_probe = (delay or delay_ms or obs_delay or com or out["motor_strength_scale"] != 1.0
+    robot_probe = (delay or delay_ms[1] or obs_delay or com or out["motor_strength_scale"] != 1.0
                    or out["pd_gain_scale"] != 1.0 or arm != 1.0)
     if not any(out[k] for k in ("friction", "mass", "push", "obs_noise")) and lo == hi == 0.0 and not robot_probe:
         return None
@@ -298,17 +307,25 @@ def robot_delays(env, attr: str, max_steps: int):
 
 
 def delay_share(dr, step: int) -> float:
-    """Probability that a drawn delay is kept (patch 111): 1 without a ramp."""
+    """Progress of the delay ramp, 0 to 1 (1 without a ramp): the probability that
+    a delay in whole steps is kept (patch 111), the size of a delay in ms (patch 129)."""
     ramp = dr.get("delay_ramp_iterations", 0)
     return 1.0 if not ramp else min(step / (STEPS_PER_ITERATION * ramp), 1.0)
 
 
 def _draw_delays(env, dr, env_ids) -> None:
     """Per-robot command and sensor delays for the robots being reset."""
-    if not (dr.get("action_delay_steps") or dr.get("obs_delay_steps")):
+    lo, hi = dr["action_delay_ms"]
+    if not (dr.get("action_delay_steps") or dr.get("obs_delay_steps") or hi):
         return
     ids = torch.arange(env.num_envs) if env_ids is None else env_ids.cpu()
     share = delay_share(dr, int(env.common_step_counter))
+    if hi:
+        if getattr(env, "_g1_action_delay_ms", None) is None:
+            env._g1_action_delay_ms = torch.zeros(env.num_envs, dtype=torch.long)
+        drawn = torch.randint(lo // 5, hi // 5 + 1, (len(ids),))
+        # share x drawn, rounded up or down at random to whole 5 ms steps
+        env._g1_action_delay_ms[ids] = 5 * torch.floor(share * drawn + torch.rand(len(ids)) * (share < 1.0)).long()
     for attr, key in (("_g1_action_delay", "action_delay_steps"), ("_g1_obs_delay", "obs_delay_steps")):
         top = dr[key]
         if getattr(env, attr, None) is None:

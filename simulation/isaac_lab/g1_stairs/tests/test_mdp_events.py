@@ -20,7 +20,7 @@ def test_validate():
                    "ramp_max": 1.0, "friction_ramp_iterations": 0,
                    "action_delay_steps": 0, "motor_strength_scale": 1.0, "pd_gain_scale": 1.0,
                    "com_offset_x_m": 0.0, "armature_scale": 1.0, "obs_delay_steps": 0,
-                   "delay_random": False, "delay_ramp_iterations": 0, "action_delay_ms": 0}
+                   "delay_random": False, "delay_ramp_iterations": 0, "action_delay_ms": (0, 0)}
     legacy_off = {"enabled": False, "rigid_body_material": False, "added_mass": False,
                   "pushes": False, "observation_noise": False, "action_latency": False}
     assert validate_domain_cfg(legacy_off) is None          # every resolved config carries this
@@ -269,10 +269,33 @@ def test_robot_probes_validate_and_switch_randomisation_on():
 
 
 def test_action_delay_ms_validates():
-    assert validate_domain_cfg({"action_delay_ms": 10})["action_delay_ms"] == 10
-    for bad in ({"action_delay_ms": 7}, {"action_delay_ms": 20}, {"action_delay_ms": 5, "action_delay_steps": 1}):
+    assert validate_domain_cfg({"action_delay_ms": 10})["action_delay_ms"] == (10, 10)
+    assert validate_domain_cfg({"action_delay_ms": [5, 15], "delay_ramp_iterations": 9})["action_delay_ms"] == (5, 15)
+    for bad in ({"action_delay_ms": 7}, {"action_delay_ms": [15, 5]}, {"action_delay_ms": [5]}, {"action_delay_ms": 20}, {"action_delay_ms": 5, "action_delay_steps": 1}):
         with pytest.raises(ValueError):
             validate_domain_cfg(bad)
+
+
+def test_action_delay_ms_grows_in_size_and_ends_in_the_range():
+    from simulation.isaac_lab.g1_stairs.mdp.events import STEPS_PER_ITERATION, _draw_delays
+    dr = validate_domain_cfg({"action_delay_ms": [5, 15], "delay_ramp_iterations": 100})
+    torch.manual_seed(0)
+    env = SimpleNamespace(num_envs=30000, common_step_counter=0)
+    def shares(progress):
+        env.common_step_counter = int(progress * 100 * STEPS_PER_ITERATION)
+        _draw_delays(env, dr, None)
+        return [round((env._g1_action_delay_ms == v).float().mean().item(), 2) for v in (0, 5, 10, 15)]
+    assert shares(0.0) == [1.0, 0.0, 0.0, 0.0]
+    half = shares(0.5)                                      # 2.5, 5 and 7.5 ms on average, never 15
+    assert half[3] == 0.0 and abs(env._g1_action_delay_ms.float().mean().item() - 5.0) < 0.1
+    for done in (1.0, 5.0):
+        assert shares(done) == pytest.approx([0.0, 1 / 3, 1 / 3, 1 / 3], abs=0.01)
+    before = env._g1_action_delay_ms.clone()
+    _draw_delays(env, dr, torch.tensor([3]))
+    assert torch.equal(env._g1_action_delay_ms[:3], before[:3])                  # only the reset robot
+    probe = SimpleNamespace(num_envs=4, common_step_counter=0)
+    _draw_delays(probe, validate_domain_cfg({"action_delay_ms": 10}), None)
+    assert probe._g1_action_delay_ms.tolist() == [10] * 4                        # a replay: every robot at once
 
 
 def test_scale_actuators_scales_numbers_and_joint_maps():

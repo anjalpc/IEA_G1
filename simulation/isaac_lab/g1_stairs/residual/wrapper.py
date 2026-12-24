@@ -379,7 +379,7 @@ class FrozenBalanceResidualWrapper:
         arm_hold_fraction: float | None = None,
         arm_hold_ramp_iterations: int = 0,
         action_delay_steps: int = 0,
-        action_delay_ms: int = 0,
+        action_delay_ms: tuple[int, int] = (0, 0),
     ) -> None:
         self._wrapped = wrapped
         # Patch 109 (sim-to-real probe): the executed action reaches the joints
@@ -390,8 +390,9 @@ class FrozenBalanceResidualWrapper:
         if not 0 <= int(action_delay_steps) <= 3:
             raise ValueError("action_delay_steps must be in [0, 3]")
         self._action_delay_max = int(action_delay_steps)
-        # Patch 127: or late by part of a policy step (5, 10 or 15 ms).
-        self._action_delay_ms = int(action_delay_ms)
+        # Patch 127: or late by part of a policy step (5, 10 or 15 ms), patch 129:
+        # each robot by its own env._g1_action_delay_ms, up to this maximum.
+        self._action_delay_ms = int(action_delay_ms[1])
         self._delay_installed = False
         # Patch 102: lowest knee target [rad]; None keeps the old behaviour.
         self._knee_floor_rad = None if knee_target_floor_rad is None else float(knee_target_floor_rad)
@@ -577,12 +578,12 @@ class FrozenBalanceResidualWrapper:
         """Patch 127: the joints keep the previous target for the first physics
         steps of every policy step. The observed last action stays the command."""
         env = self.unwrapped
-        late = round(self._action_delay_ms / 1000 / env.physics_dt)
-        if not 0 < late * env.physics_dt < env.step_dt or abs(late * env.physics_dt * 1000 - self._action_delay_ms) > 1e-3:
-            raise ValueError(f"action_delay_ms {self._action_delay_ms} does not fit physics steps of {env.physics_dt} s")
+        if self._action_delay_ms >= 1000 * env.step_dt or abs(1000 * env.physics_dt - 5) > 1e-3:
+            raise ValueError(f"action_delay_ms needs physics steps of 5 ms (here {env.physics_dt} s) "
+                             f"and a delay below one policy step ({env.step_dt} s)")
         term = env.action_manager.get_term("JointPositionAction")
         process_now, apply_now = term.process_actions, term.apply_actions
-        targets = {"old": None, "new": None, "count": 0}
+        targets = {"old": None, "new": None, "late": None, "count": 0}
 
         def process(actions):
             old = targets["new"]
@@ -590,10 +591,11 @@ class FrozenBalanceResidualWrapper:
             new = term._processed_actions
             # a robot that has just been reset has no previous target
             fresh = (env.episode_length_buf == 0).unsqueeze(1)
-            targets.update(old=new if old is None else torch.where(fresh, new, old), new=new, count=0)
+            targets.update(old=new if old is None else torch.where(fresh, new, old), new=new, count=0,
+                           late=env._g1_action_delay_ms.to(new.device).unsqueeze(1) // 5)
 
         def apply():
-            term._processed_actions = targets["old" if targets["count"] < late else "new"]
+            term._processed_actions = torch.where(targets["count"] < targets["late"], targets["old"], targets["new"])
             targets["count"] += 1
             apply_now()
 
@@ -751,5 +753,5 @@ def wrap_balance_residual_from_config(wrapped, resolved_config: dict[str, Any], 
         arm_hold_fraction=cfg.get("arm_hold_fraction"),
         arm_hold_ramp_iterations=int(cfg.get("arm_hold_ramp_iterations", 0)) if training else 0,
         action_delay_steps=(dr or {}).get("action_delay_steps", 0),
-        action_delay_ms=(dr or {}).get("action_delay_ms", 0),
+        action_delay_ms=(dr or {}).get("action_delay_ms", (0, 0)),
     )

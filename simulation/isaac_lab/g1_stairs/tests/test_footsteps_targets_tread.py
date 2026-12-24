@@ -283,6 +283,24 @@ class TreadPlacementQualityTests(unittest.TestCase):
         finally:
             tr.TREAD_TOE_ZERO_M = saved
 
+    def test_first_platform_landing_has_no_riser_ahead(self):
+        # Patch 129: target heel 1.52; short side as a tread, long side as level ground.
+        import simulation.isaac_lab.g1_stairs.footsteps.targets as tr
+        saved = tr.TREAD_HEEL_ZERO_M, tr.TREAD_TOE_ZERO_M
+        try:
+            tr.configure_tread_heel_zero(0.0)
+            tr.configure_tread_toe_zero(0.02)
+            pay = lambda heel: self.lq(heel=heel, target_x=1.61)
+            self.assertAlmostEqual(pay(1.50), 0.0, places=4)      # heel on the edge
+            self.assertAlmostEqual(pay(1.51), 0.5, places=4)
+            self.assertAlmostEqual(pay(1.52), 1.0, places=4)
+            self.assertAlmostEqual(pay(1.55), 1 - 0.5 * 0.03 / 0.125, places=4)   # was 0
+            self.assertAlmostEqual(pay(1.80), 0.5, places=4)
+            self.assertAlmostEqual(self.lq(heel=1.05, target_x=1.11), 0.0, places=4)   # treads as before
+            self.assertAlmostEqual(self.lq(heel=1.30, target_x=1.36), 0.0, places=4)
+        finally:
+            tr.TREAD_HEEL_ZERO_M, tr.TREAD_TOE_ZERO_M = saved
+
     def test_level_grading_leaves_treads_unchanged(self):
         for heel in (0.99, 1.0, 1.02, 1.04):
             self.assertAlmostEqual(self.lq(heel=heel, target_x=1.11), self.q(heel=heel), places=6)
