@@ -331,6 +331,38 @@ class LevelPitchTests(unittest.TestCase):
             cached_level_pitch(SimpleNamespace(num_envs=2))
 
 
+class TorsoRollTests(unittest.TestCase):
+    @staticmethod
+    def _quat(roll, pitch, yaw):
+        """wxyz of Rz(yaw) Ry(pitch) Rx(roll)."""
+        cr, sr, cp, sp, cy, sy = (f(torch.as_tensor(a) / 2) for a in (roll, pitch, yaw)
+                                  for f in (torch.cos, torch.sin))
+        return torch.stack([cr * cp * cy + sr * sp * sy, sr * cp * cy - cr * sp * sy,
+                            cr * sp * cy + sr * cp * sy, cr * cp * sy - sr * sp * cy], dim=-1)
+
+    def test_charges_side_roll_only_beyond_deadband_on_rows(self):
+        import math
+        from simulation.isaac_lab.g1_stairs.mdp.rewards import TORSO_ROLL_DEADBAND_RAD, torso_roll
+        self.assertAlmostEqual(TORSO_ROLL_DEADBAND_RAD, math.radians(3.0), places=3)
+        #        inside  left  right  lean only  yaw only  right, turned  other row
+        roll = torch.tensor([0.04, 0.2, -0.2, 0.0, 0.0, -0.2, 0.2])
+        pitch = torch.tensor([0.0, 0.0, 0.0, 0.4, 0.0, 0.0, 0.0])
+        yaw = torch.tensor([0.0, 0.0, 0.0, 0.0, 1.0, 2.5, 0.0])
+        rows = torch.tensor([True] * 6 + [False])
+        e = 0.2 - TORSO_ROLL_DEADBAND_RAD
+        torch.testing.assert_close(
+            torso_roll(self._quat(roll, pitch, yaw), rows),
+            torch.tensor([0.0, e, e, 0.0, 0.0, e, 0.0]), atol=1e-5, rtol=0)
+
+    def test_reads_cached_value_per_second(self):
+        from types import SimpleNamespace
+        from simulation.isaac_lab.g1_stairs.mdp.rewards import cached_torso_roll
+        env = SimpleNamespace(num_envs=2, _g1_footstep_torso_roll=torch.tensor([0.0, 0.1]))
+        torch.testing.assert_close(cached_torso_roll(env), torch.tensor([0.0, 0.1]))
+        with self.assertRaises(RuntimeError):
+            cached_torso_roll(SimpleNamespace(num_envs=2))
+
+
 class LevelFootYawTests(unittest.TestCase):
     @staticmethod
     def _q(yaw):

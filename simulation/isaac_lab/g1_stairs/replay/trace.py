@@ -261,6 +261,7 @@ class TraceWriter:
                 "cached_level_foot_yaw": cached(
                     "_g1_footstep_level_foot_yaw"
                 ),
+                "cached_torso_roll": cached("_g1_footstep_torso_roll"),
                 "acquisition_paid": (
                     bool(env._g1_footstep_acquisition_paid[i].item())
                     if hasattr(env, "_g1_footstep_acquisition_paid")

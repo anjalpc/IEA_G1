@@ -379,6 +379,17 @@ def audit_after_step(env):
         from ..mdp.rewards import level_foot_yaw
         env._g1_footstep_level_foot_yaw = level_foot_yaw(
             data.body_quat_w[:, foot_ids], data.root_quat_w, supported, level_rows)
+        # Run L: torso side roll while the residual drives (last steps and
+        # climb), not in Unitree's walk-in, on flat tiles or after the climb.
+        from ..mdp.rewards import torso_roll
+        torso_id = getattr(env, "_g1_torso_body_id", None)
+        if torso_id is None:
+            torso_id = env._g1_torso_body_id = list(robot.body_names).index("torso_link")
+        climb_rows = keep & (riser_height_per_env(env) > 0.0) & ~clock_state.climbed
+        climbing = getattr(env, "_g1_walk_in_climbing", None)
+        if climbing is not None:
+            climb_rows = climb_rows & climbing
+        env._g1_footstep_torso_roll = torso_roll(data.body_quat_w[:, torso_id], climb_rows)
         # Landing impact on all tiles (before prev_supported moves on).
         sole_vz = sole_velocity[..., 2]
         impact = landing_impact(

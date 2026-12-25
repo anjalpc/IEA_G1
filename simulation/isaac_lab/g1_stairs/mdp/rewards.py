@@ -371,6 +371,33 @@ def cached_level_foot_yaw(env):
     return value
 
 
+# Run L: torso side roll free up to this. Unitree's own walk-in rolls the torso
+# 3.6 deg from peak to peak (mean absolute 1.3), run K's climb 20 to 22.
+TORSO_ROLL_DEADBAND_RAD = 0.0524  # 3 deg
+
+
+def torso_roll(torso_quat_w, rows, deadband=TORSO_ROLL_DEADBAND_RAD):
+    """Side tilt of the torso against vertical beyond ``deadband`` [rad], either
+    side, on ``rows`` [N]. Forward lean is not charged (normal on stairs).
+
+    upright and base_angular_velocity read the pelvis, below the three waist
+    joints, so the learned waist roll added to the torso roll at no cost
+    (doc g1-runL-audit-and-plan: 0.030 rad per frame in run K's climb).
+    """
+    w, x, y, z = torso_quat_w.unbind(-1)
+    tilt = torch.asin((2.0 * (w * x + y * z)).clamp(-1.0, 1.0)).abs()
+    excess = torch.clamp(tilt - deadband, min=0.0)
+    return torch.where(rows, excess, torch.zeros_like(excess))
+
+
+def cached_torso_roll(env):
+    """Torso side roll beyond the deadband in the last steps and the climb, per second."""
+    value = getattr(env, "_g1_footstep_torso_roll", None)
+    if value is None or value.shape != (env.num_envs,):
+        raise RuntimeError("missing cached torso roll")
+    return value
+
+
 # Sole clearance above the riser edge that earns full lift credit. The
 # Unitree prior's swing sole clearance is ~1.5-2 cm, so a lift capped at
 # exactly the riser height still stubs the edge.

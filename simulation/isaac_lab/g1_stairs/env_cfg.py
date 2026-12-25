@@ -322,6 +322,8 @@ class FootstepRewardsCfg:
     level_pitch = RewTerm(func=rewards.cached_level_pitch, weight=-1.0)
     # Patch 73: stance toe-out beyond 5 deg on level ground.
     level_foot_yaw = RewTerm(func=rewards.cached_level_foot_yaw, weight=-1.0)
+    # Run L: torso side roll beyond 3 deg in the last steps and the climb.
+    torso_roll = RewTerm(func=rewards.cached_torso_roll, weight=-1.0)
     foot_stumble = RewTerm(
         func=rewards.foot_stumble,
         weight=-1.0,
