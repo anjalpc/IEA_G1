@@ -5,7 +5,7 @@ schema_version: 1
 # training, fill policy_initialization.source.sha256 from the checkpoint.
 experiment:
   id: footstep_stair_clock_resume
-  purpose: Run K (3000 it), resume run H model_149600. Every robot gets its own command delay of 5 to 15 ms, grown from 0 over 1500 iterations, because run H climbs 20 cm only 3 of 10 times at 5 ms and 0 of 10 at 10 ms (15 cm is fine). First platform landing no longer graded as if a riser followed (patch 129). Seed 42, friction 0.6-1.0 per robot, randomisation 0.5, arm hold 0.5, knee floor 0.0.
+  purpose: Run L (2000 it), resume run K model_152600. Calmer upper body and closer stops. New cost for torso side roll beyond 3 deg in the last steps and the climb (forward lean free), because the learned waist roll rocks the torso 20 deg and no reward saw it. Waist roll noise raised to 0.3 so it can be explored, stops from 0.35 m. Seed 42, delay 5 to 15 ms and friction 0.6-1.0 held, randomisation 0.5, arm hold 0.5, knee floor 0.0.
   type: footstep_curriculum_bootstrap
   meaningful_stair_training: false
 inheritance:
@@ -139,7 +139,8 @@ footstep_clock:
     start_distance_m: 1.7
     # Patch 84: 0.5-0.9 m, and the full walk-in command at once (ramp 0):
     # the teacher takes no step at small commands (1 s ramp: first lift 1.39 s).
-    stop_distance_m: [0.5, 0.9]
+    # Run L: from 0.35 m (0.5 before), so the robot can stop close and climb almost at once.
+    stop_distance_m: [0.35, 0.9]
     walk_speed_mps: 0.35
     ramp_s: 0.0
     stop_ramp_s: 0.5
@@ -153,7 +154,7 @@ execution:
   # Patch 79: 3000 (about 6 h at 6.9 s/it); patch 77 ran 10500.
   # Resumed run: 11500 more iterations after the checkpoint's own (patch 63,
   # Sunday to Monday 08:00, about 21.6 h on g6; checkpoints every 50).
-  maximum_iterations: 3000
+  maximum_iterations: 2000
   training_seed: 42
 domain_randomization:
   # Patch 85: ramped from 0 (pushes, observation and height scan noise, stair
@@ -165,7 +166,7 @@ domain_randomization:
   # (measured on the real G1: 5.2 ms plus computing time). The size grows from 0 over
   # delay_ramp_iterations. Run J drew 0 or 20 ms for commands and for sensors, up to 40 ms together.
   action_delay_ms: [5, 15]
-  delay_ramp_iterations: 1500
+  delay_ramp_iterations: 0  # run L: held, run K 152600 already learned it
   mass: false  # p97 split: still off
   mass_range_kg: [-1.0, 2.0]
   push: true  # p97 split: back on
@@ -182,8 +183,8 @@ domain_randomization:
 policy_initialization:
   type: rsl_rl_training_resume
   source:
-    path: /workspace/IEA_G1/experiments/g1_stairs/logs/rsl_rl/unitree_iea_g1_29dof_stairs_v0/footstep_stair_clock_resume_20261215_122630/model_149600.pt
-    sha256: 972cd75ee3286556c563225c80ee8ab57f55f76c547fbb484b2c6b7ca4f3a03e
+    path: /workspace/IEA_G1/experiments/g1_stairs/logs/rsl_rl/unitree_iea_g1_29dof_stairs_v0/footstep_stair_clock_resume_20261224_141454/model_152600.pt
+    sha256: 36d054e71bf872da399f20dfd1b2ce4096e49e9cd9d29bb530299829da033f5a
   critic_initialization: restored
   optimizer_initialization: restored
   locomotion_observations: 480
@@ -288,6 +289,8 @@ ppo:
     right_knee_joint: 0.08
     left_ankle_pitch_joint: 0.08
     right_ankle_pitch_joint: 0.08
+    # Run L: 0.015 x scale 0.15 explored only 0.03 deg; 0.3 is about 0.6 deg, like the legs.
+    waist_roll_joint: 0.3
   entropy_coef: 0.0
   # Patch 46 (policy_shaping.py): L1 bound on residual means beyond the clip
   # (dead zone, ~70% of outputs). Patch 47: std floor removed (it caused the
@@ -381,6 +384,9 @@ reward_experiment:
         # Patch 73: stance toe-out beyond 5 deg on level ground, summed over feet
         # in contact. Flat cost: 91700 0.00/s, 103600 0.15, 114100 0.70.
         level_foot_yaw: -5.0
+        # Run L: torso side roll beyond 3 deg, last steps and climb only, per rad per second.
+        # Run K costs about 0.9/s on the stairs (total pay there 4 to 6/s).
+        torso_roll: -30.0
         # Landing impact, per touchdown: ((v - 0.3) / 0.3)^2 for the sole
         # downward speed v above 0.3 m/s (Unitree prior 0.20). Run
         # 20261031_212003 model_3700: 0.48 m/s flat, 0.81 m/s stairs (p90
