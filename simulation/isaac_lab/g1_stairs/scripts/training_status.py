@@ -48,6 +48,7 @@ BEHAVIOUR = (
     ("Lean on level ground", "Episode_Reward/level_pitch", "down", True),
     ("Toe-out on level ground", "Episode_Reward/level_foot_yaw", "down", True),
     ("Upper body rocking", "Episode_Reward/torso_roll", "down", True),
+    ("Foot low over edges", "Episode_Reward/edge_clearance", "down", True),
     ("Unwanted turning", "Episode_Reward/uncommanded_yaw", "down", True),
     ("Speed error m/s", "Metrics/base_velocity/error_vel_xy", "down", False),
     ("Episode length s", "Mean episode length", "up", False),

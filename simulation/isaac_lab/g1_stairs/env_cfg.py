@@ -324,6 +324,8 @@ class FootstepRewardsCfg:
     level_foot_yaw = RewTerm(func=rewards.cached_level_foot_yaw, weight=-1.0)
     # Run L: torso side roll beyond 3 deg in the last steps and the climb.
     torso_roll = RewTerm(func=rewards.cached_torso_roll, weight=-1.0)
+    # Run M: step edges passed with less than 4 cm of room, per edge.
+    edge_clearance = RewTerm(func=rewards.cached_edge_clearance, weight=-1.0)
     foot_stumble = RewTerm(
         func=rewards.foot_stumble,
         weight=-1.0,

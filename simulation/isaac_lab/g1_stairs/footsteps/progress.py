@@ -13,6 +13,7 @@ from .runtime import FootstepCoordinator
 from .clock import FootstepGaitClock, NOMINAL_DOUBLE_SUPPORT_S, NOMINAL_SINGLE_SUPPORT_S
 from .isaac import course_root_pose, course_tensors
 from .clock import (
+    APPROACH_STEP_TOLERANCE,
     RollingClockState,
     approach_steps_left,
     clock_schedule,
@@ -143,7 +144,8 @@ def apply_rolling_clock(env, state, *, centre, targets, feet, valid, resets,
     index = torch.arange(env.num_envs, device=env.device)
     distance = first_plan_x - centre[index, 1 - assigned, 0]
     step_len = command[:, 0] * 0.5 * state.period_s
-    steps_left = approach_steps_left(distance, step_len)
+    steps_left = approach_steps_left(
+        distance, step_len, cfg.get("approach_step_tolerance", APPROACH_STEP_TOLERANCE))
     approach = stairs & rows & ~state.climbed
     handover = approach & new_window & (steps_left <= 1)
     step_len = torch.where(approach, distance.clamp_min(0.0) / steps_left, step_len)
@@ -347,8 +349,8 @@ def audit_after_step(env):
             course["tread_depth"], course["riser_height"],
             coordinator.runtime.step_count)
         own_slot = (feet[:, 0:1] == torch.arange(2, device=env.device)[None, :])
-        goal = torch.maximum(
-            ground, torch.where(own_slot, targets[:, 0, 2:3], targets[:, 1, 2:3]))
+        target_z = torch.where(own_slot, targets[:, 0, 2:3], targets[:, 1, 2:3])
+        goal = torch.maximum(ground, target_z)
         cap = late_swing_cap(swing_progress(clock_state.phase))
         lift = swing_clearance(bounds[..., 4], ground, goal, clock_swing_f, cap)
         env._g1_footstep_swing_clearance = torch.where(keep, lift, torch.zeros_like(lift))
@@ -390,6 +392,15 @@ def audit_after_step(env):
         if climbing is not None:
             climb_rows = climb_rows & climbing
         env._g1_footstep_torso_roll = torso_roll(data.body_quat_w[:, torso_id], climb_rows)
+        # Run M: height of the swinging foot over each step edge it passes, on the
+        # same rows (contact_armed: the toe position of the last step is valid).
+        from ..mdp.rewards import edge_clearance
+        toe_x = bounds[..., 1]
+        env._g1_footstep_edge_clearance = edge_clearance(
+            clock_state.prev_toe_x, toe_x, bounds[..., 4], ~supported, target_z,
+            course["first_riser_x"], course["tread_depth"], course["riser_height"],
+            coordinator.runtime.step_count, climb_rows & clock_state.contact_armed)
+        clock_state.prev_toe_x = toe_x.clone()
         # Landing impact on all tiles (before prev_supported moves on).
         sole_vz = sole_velocity[..., 2]
         impact = landing_impact(

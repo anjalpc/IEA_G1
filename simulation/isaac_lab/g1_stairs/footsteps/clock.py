@@ -121,7 +121,7 @@ def validate_clock_cfg(cfg) -> dict | None:
     optional = {"period_stairs_per_m", "period_stairs_rise_from_m", "period_level_s",
                 "level_rewards_off", "level_rewards_start_s", "level_rewards_paid_after_climb",
                 "walk_in", "pre_riser", "tread_heel_zero_m",
-                "tread_toe_zero_m", "landing_toe_clearance_m"}
+                "tread_toe_zero_m", "landing_toe_clearance_m", "approach_step_tolerance"}
     unknown = set(cfg) - required - optional
     if unknown:
         raise ValueError(f"unknown footstep_clock keys: {sorted(unknown)}")
@@ -151,6 +151,11 @@ def validate_clock_cfg(cfg) -> dict | None:
     if level is not None and not 0.4 <= float(level) <= 2.0:
         raise ValueError("footstep_clock.period_level_s must be in [0.4, 2.0]")
     out_level = {} if level is None else {"period_level_s": float(level)}
+    tolerance = cfg.get("approach_step_tolerance")
+    if tolerance is not None:
+        if not 0.0 <= float(tolerance) <= 0.75:
+            raise ValueError("footstep_clock.approach_step_tolerance must be in [0, 0.75]")
+        out_level["approach_step_tolerance"] = float(tolerance)
     off = cfg.get("level_rewards_off", False)
     if not isinstance(off, bool):
         raise ValueError("footstep_clock.level_rewards_off must be true or false")
@@ -319,12 +324,12 @@ def own_window(phase, foot):
     return torch.where(foot == 0, left, ~left)
 
 
-def approach_steps_left(distance, step_len):
+def approach_steps_left(distance, step_len, tolerance=APPROACH_STEP_TOLERANCE):
     """[N] whole steps (>= 1) from the stance foot to the first stair
-    placement ``distance`` ahead; the last may be up to 25% longer than
-    ``step_len``. A passed placement counts as one step."""
-    return torch.ceil(distance / step_len.clamp_min(1e-3)
-                      - APPROACH_STEP_TOLERANCE).clamp_min(1.0)
+    placement ``distance`` ahead; a single last step may be longer than
+    ``step_len`` by the fraction ``tolerance``. A passed placement counts as
+    one step."""
+    return torch.ceil(distance / step_len.clamp_min(1e-3) - tolerance).clamp_min(1.0)
 
 
 OFF_BEAT_MIN_MOVE_M = 0.05       # a re-plant on the spot is not a step
@@ -534,6 +539,7 @@ class RollingClockState:
         # Landing impact bookkeeping: sole vertical speed last step, and
         # whether prev_supported is from this episode (not the reset).
         self.prev_sole_vz = torch.zeros((num_envs, 2), device=self.device)
+        self.prev_toe_x = torch.zeros((num_envs, 2), device=self.device)
         self.contact_armed = torch.zeros(num_envs, dtype=torch.bool, device=self.device)
         self.liftoff_x = torch.zeros((num_envs, 2), device=self.device)
         # An off-beat step happened since the last stair hit: the next hit

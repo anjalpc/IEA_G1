@@ -371,6 +371,44 @@ def cached_level_foot_yaw(env):
     return value
 
 
+# Run M: height wanted over a step edge when the toe gets there. Runs K and L
+# pass the 20 cm edges at about 2 cm, which is all swing_clearance pays for there.
+EDGE_CLEARANCE_M = 0.04
+# The real toe touches a riser 1.5 cm before the sole edge does. Not the 2 cm of
+# swing_clearance: a foot deep on a tread (toe 2 to 4 cm from the next riser) must
+# be free to rise there, or landing deep would cost.
+EDGE_TOE_AHEAD_M = 0.015
+
+
+def edge_clearance(prev_toe_x, toe_x, sole_bottom, swinging, target_z, first_riser_x,
+                   tread_depth, riser_height, step_count, rows,
+                   *, clearance_m=EDGE_CLEARANCE_M, toe_ahead_m=EDGE_TOE_AHEAD_M):
+    """[N] cost of passing step edges too low, one event per foot and edge: 0 with
+    the sole ``clearance_m`` above the edge or higher, 1 level with it or lower.
+
+    An edge counts in the step in which the swinging toe, ``toe_ahead_m`` ahead of
+    the sole, comes over it. Edges above the
+    foot's own target are left out: a foot landing deep on a tread nears the next
+    riser without passing it. Feet inputs [N,2], course inputs [N].
+    """
+    cost = torch.zeros_like(toe_x)
+    for k in range(step_count):
+        edge_x = (first_riser_x + k * tread_depth)[:, None] - toe_ahead_m
+        edge_z = ((k + 1) * riser_height)[:, None]
+        passed = (prev_toe_x < edge_x) & (toe_x >= edge_x) & (target_z > edge_z - 0.005)
+        missing = ((clearance_m - (sole_bottom - edge_z)) / clearance_m).clamp(0.0, 1.0)
+        cost = cost + missing * passed
+    return (cost * swinging).sum(dim=-1) * rows
+
+
+def cached_edge_clearance(env):
+    """Step edges passed too low; at most 1.0 per edge after dt scaling."""
+    value = getattr(env, "_g1_footstep_edge_clearance", None)
+    if value is None or value.shape != (env.num_envs,):
+        raise RuntimeError("missing cached edge clearance")
+    return _per_event(env, value)
+
+
 # Run L: torso side roll free up to this. Unitree's own walk-in rolls the torso
 # 3.6 deg from peak to peak (mean absolute 1.3), run K's climb 20 to 22.
 TORSO_ROLL_DEADBAND_RAD = 0.0524  # 3 deg

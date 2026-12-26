@@ -22,6 +22,7 @@ class ClockConfigTests(unittest.TestCase):
                        {"period_stairs_s": 3.0},
                        {"max_stride_m": 2.0},
                        {"typo": 1},
+                       {"approach_step_tolerance": 1.0},
                        {"period_s": [0.6, 1.2]}):          # old key
             with self.assertRaises(ValueError):
                 fc.validate_clock_cfg({**self.GOOD, **change})
@@ -136,6 +137,9 @@ class ScheduleTests(unittest.TestCase):
         out = fc.approach_steps_left(distance, step)
         # one step up to 25% long; 0.26 m becomes two; passed counts as one
         self.assertEqual(out.tolist(), [1.0, 1.0, 2.0, 5.0, 1.0, 1.0])
+        # run M: one step up to 50% long
+        out = fc.approach_steps_left(torch.tensor([0.29, 0.30, 0.31]), torch.full((3,), 0.2), 0.5)
+        self.assertEqual(out.tolist(), [1.0, 1.0, 2.0])
 
     def test_follow_plan_foot(self):
         # rows: right swing opens but the plan waits for left (shift); right
@@ -482,6 +486,15 @@ class ApplyRollingClockTests(unittest.TestCase):
         self.assertFalse(bool(rows[1]))
         self.assertEqual(targets[1, 0, 0].item(), 9.0)            # stair plan kept
         self.assertAlmostEqual(self.state.period_s[1].item(), 1.3, places=6)
+
+    def test_configured_tolerance_decides_between_one_and_two_last_steps(self):
+        # stance at 0.0, normal step 0.4 m/s x 1.0 s / 2 = 0.20 m, 0.28 m to go
+        self.run_once(first_plan_x=0.28)
+        self.assertFalse(bool(self.state.on_plan[1]))
+        self.setUp()
+        self.env.cfg.footstep_clock["approach_step_tolerance"] = 0.5
+        self.run_once(first_plan_x=0.28)
+        self.assertTrue(bool(self.state.on_plan[1]))
 
     def test_stair_target_only_valid_in_its_own_window(self):
         self.state.phase[1] = 0.05                                # double support before left

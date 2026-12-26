@@ -331,6 +331,49 @@ class LevelPitchTests(unittest.TestCase):
             cached_level_pitch(SimpleNamespace(num_envs=2))
 
 
+class EdgeClearanceTests(unittest.TestCase):
+    """Three 20 cm steps on 25 cm treads, first riser at 1.0 m; the toe counts 1.5 cm ahead."""
+
+    def cost(self, before, now, height, target=0.6, swinging=(True, True), rows=True, riser=0.2):
+        from simulation.isaac_lab.g1_stairs.mdp.rewards import edge_clearance
+        f = lambda v: torch.tensor([v], dtype=torch.float32)
+        return edge_clearance(f(before), f(now), f(height), torch.tensor([swinging]), f([target, target]),
+                              torch.tensor([1.0]), torch.tensor([0.25]), torch.tensor([riser]), 3,
+                              torch.tensor([rows])).item()
+
+    def test_cost_falls_with_height_over_the_edge(self):
+        for over, expected in ((0.06, 0.0), (0.04, 0.0), (0.02, 0.5), (0.01, 0.75), (0.0, 1.0), (-0.05, 1.0)):
+            with self.subTest(over=over):
+                self.assertAlmostEqual(self.cost([0.96, 0.0], [0.99, 0.0], [0.2 + over, 0.0]), expected, places=4)
+
+    def test_only_the_step_that_passes_the_edge_counts(self):
+        self.assertEqual(self.cost([0.90, 0.0], [0.97, 0.0], [0.0, 0.0]), 0.0)     # not there yet
+        self.assertEqual(self.cost([0.99, 0.0], [1.05, 0.0], [0.2, 0.0]), 0.0)     # already past it
+        self.assertEqual(self.cost([0.99, 0.0], [0.96, 0.0], [0.2, 0.0]), 0.0)     # moving back
+        self.assertAlmostEqual(self.cost([1.22, 0.0], [1.25, 0.0], [0.42, 0.0]), 0.5, places=4)   # second edge
+        self.assertAlmostEqual(self.cost([0.97, 1.22], [0.99, 1.25], [0.22, 0.41]), 1.25, places=4)  # both feet
+
+    def test_deep_landing_near_the_next_riser_is_free(self):
+        self.assertEqual(self.cost([1.21, 0.0], [1.24, 0.0], [0.21, 0.0], target=0.2), 0.0)
+        self.assertGreater(self.cost([1.21, 0.0], [1.24, 0.0], [0.21, 0.0], target=0.4), 0.9)
+
+    def test_foot_deep_on_a_tread_may_rise_before_it_moves_on(self):
+        # toe 2.5 cm before the next riser, drifts to 1.8 cm while still 9 cm too low
+        self.assertEqual(self.cost([1.225, 0.0], [1.232, 0.0], [0.31, 0.0]), 0.0)
+
+    def test_standing_foot_and_other_rows_are_free(self):
+        self.assertEqual(self.cost([0.96, 0.0], [0.99, 0.0], [0.2, 0.0], swinging=(False, True)), 0.0)
+        self.assertEqual(self.cost([0.96, 0.0], [0.99, 0.0], [0.2, 0.0], rows=False), 0.0)
+
+    def test_paid_once_per_event(self):
+        from types import SimpleNamespace
+        from simulation.isaac_lab.g1_stairs.mdp.rewards import cached_edge_clearance
+        env = SimpleNamespace(num_envs=2, step_dt=0.02, _g1_footstep_edge_clearance=torch.tensor([0.0, 0.5]))
+        torch.testing.assert_close(cached_edge_clearance(env) * env.step_dt, torch.tensor([0.0, 0.5]))
+        with self.assertRaises(RuntimeError):
+            cached_edge_clearance(SimpleNamespace(num_envs=2, step_dt=0.02))
+
+
 class TorsoRollTests(unittest.TestCase):
     @staticmethod
     def _quat(roll, pitch, yaw):

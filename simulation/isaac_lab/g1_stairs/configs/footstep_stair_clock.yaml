@@ -194,6 +194,7 @@ reward_experiment:
         # in contact. Flat cost: 91700 0.00/s, 103600 0.15, 114100 0.70.
         level_foot_yaw: -5.0
         torso_roll: -30.0  # run L, climb only
+        edge_clearance: -2.0  # run M, per step edge
         # Landing impact, per touchdown: ((v - 0.3) / 0.3)^2 for the sole
         # downward speed v above 0.3 m/s (Unitree prior 0.20). Run
         # 20261031_212003 model_3700: 0.48 m/s flat, 0.81 m/s stairs (p90
