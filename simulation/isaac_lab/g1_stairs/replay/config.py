@@ -33,6 +33,19 @@ def extend_course_for_steps(terrain_generator, stair_cfg, step_count, tread_dept
     return 1.0 * (step_count - 3)
 
 
+# In training and in a trace batch the staircases stand side by side, so the height
+# scan (0.5 m to each side of the torso) meets steps there. A lone 1.2 m course has
+# floor on both sides: 6 of 10 single robots fell at 20 cm, 0 of 40 in a batch.
+LONE_COURSE_WIDTH_M = 2.0
+
+
+def widen_lone_course(terrain_generator) -> None:
+    """One robot alone: a course wide enough that it sees steps to both sides."""
+    terrain_generator.size = (terrain_generator.size[0], LONE_COURSE_WIDTH_M)
+    for sub in terrain_generator.sub_terrains.values():
+        sub.size = terrain_generator.size
+
+
 def resolved_replay_riser_height(terrain: dict) -> float:
     """Return the fixed recorded riser height when a run has one height."""
     heights = terrain.get("riser_heights_m")

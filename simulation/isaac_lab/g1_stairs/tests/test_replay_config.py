@@ -11,6 +11,7 @@ from simulation.isaac_lab.g1_stairs.replay.config import (
     fixed_side_and_turn_commands,
     ramp_forward_command,
     resolved_replay_riser_height,
+    widen_lone_course,
 )
 
 
@@ -56,6 +57,16 @@ class ExtendCourseForStepsTests(unittest.TestCase):
         gen = SimpleNamespace(size=(5.75, 1.2), sub_terrains={"three_step_ascent": stair})
         self.assertEqual(extend_course_for_steps(gen, stair, 3, 0.25), 0.0)
         self.assertEqual(gen.size, (5.75, 1.2))
+
+
+class LoneCourseTests(unittest.TestCase):
+    def test_every_tile_is_wide_enough_for_the_height_scan(self):
+        subs = {n: SimpleNamespace(size=(5.75, 1.2)) for n in ("three_step_ascent", "flat")}
+        gen = SimpleNamespace(size=(5.75, 1.2), sub_terrains=subs)
+        widen_lone_course(gen)
+        self.assertEqual(gen.size[0], 5.75)
+        self.assertGreaterEqual(gen.size[1] / 2, 0.5 + 0.3)   # scan reach plus sideways shift and turn
+        self.assertTrue(all(sub.size == gen.size for sub in subs.values()))
 
 
 class FixedSideAndTurnCommandTests(unittest.TestCase):

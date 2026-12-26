@@ -489,6 +489,11 @@ def main() -> None:
                 flush=True,
             )
 
+    if args.num_envs == 1 and not args.showcase:
+        from simulation.isaac_lab.g1_stairs.replay.config import widen_lone_course
+        widen_lone_course(terrain_generator)
+        print("[INFO] One robot alone: course width", terrain_generator.size[1], "m", flush=True)
+
     # Fixed world-coordinate evaluation camera.
     #
     # The nominal robot begins around world x=0 and faces +X.
