@@ -5,7 +5,7 @@ schema_version: 1
 # training, fill policy_initialization.source.sha256 from the checkpoint.
 experiment:
   id: footstep_stair_clock_resume
-  purpose: Run M (3000 it), resume run L model_154600. Foot higher over the step edges and one proper last ground step. New cost per step edge passed with less than 4 cm of room (run L passes the 20 cm edges at 2 cm), last ground step up to 50% longer (0.25 before) so a close stop needs no tiny first step, start noise of every joint at least 0.05 so the learning rate can leave its floor. Seed 42, delay 5 to 15 ms, stops from 0.35 m, friction 0.6-1.0 held, randomisation 0.5, arm hold 0.5, knee floor 0.0.
+  purpose: Run N (2000 it), resume run M model_156100 (halfway, not 157600). Straighter upper body and the right foot order at both ends of the climb. Waist rule 0.5 ramped in over 1000 it, the rear foot starts the climb, the other foot steps next after the last landing. Rewards unchanged. Seed 42, delay 5 to 15 ms, stops from 0.35 m, friction 0.6-1.0 held, randomisation 0.5, arm hold 0.5, knee floor 0.0.
   type: footstep_curriculum_bootstrap
   meaningful_stair_training: false
 inheritance:
@@ -145,19 +145,25 @@ footstep_clock:
     ramp_s: 0.0
     stop_ramp_s: 0.5
     settle_s: [0.5, 1.5]
+    # Run N: the foot behind after the stop goes first. Drawn at random before; when the
+    # front foot went first, its step was mostly under 9 cm (90 of 118 robots of 156100, rear foot 1 of 119).
+    first_foot: rear
   # Stride (two steps) = speed x cycle time, capped here: above the cap only
   # the rhythm gets quicker.
   max_stride_m: 0.55
   # Run M: one last ground step may be 50% longer than normal (0.25 before). From a 0.4 m stop
   # the plan asked for two short steps and 41 of 60 robots shuffled 3 cm forward, 3 cm outward.
   approach_step_tolerance: 0.5
+  # Run N: after the last landing of the climb the other foot is next. Before, the foot that
+  # had just landed got the next target and was unloaded again (60 of 60 climbs).
+  other_foot_after_climb: true
 execution:
   # Patch 57: 4096 (2048 used 6.9 of 23 GB and 40% of the GPU).
   environments: 4096
   # Patch 79: 3000 (about 6 h at 6.9 s/it); patch 77 ran 10500.
   # Resumed run: 11500 more iterations after the checkpoint's own (patch 63,
   # Sunday to Monday 08:00, about 21.6 h on g6; checkpoints every 50).
-  maximum_iterations: 3000
+  maximum_iterations: 2000
   training_seed: 42
 domain_randomization:
   # Patch 85: ramped from 0 (pushes, observation and height scan noise, stair
@@ -186,8 +192,8 @@ domain_randomization:
 policy_initialization:
   type: rsl_rl_training_resume
   source:
-    path: /workspace/IEA_G1/experiments/g1_stairs/logs/rsl_rl/unitree_iea_g1_29dof_stairs_v0/footstep_stair_clock_resume_20261225_161551/model_154600.pt
-    sha256: 3b1ba82db9509c9ea35faa8b950d07abb3b40fa896679672fe20c4e922fb5370
+    path: /workspace/IEA_G1/experiments/g1_stairs/logs/rsl_rl/unitree_iea_g1_29dof_stairs_v0/footstep_stair_clock_resume_20261226_161826/model_156100.pt
+    sha256: 94b48069108c1675083334260b67ecf868294fda3647392d8d19440c1e80e3af
   critic_initialization: restored
   optimizer_initialization: restored
   locomotion_observations: 480
@@ -204,6 +210,10 @@ balance_residual_control:
   # Patch 104: arms held this fraction of the way to their pose at the climb gate opening.
   # Learned in run E (ramped over 2000 it); held from the start here, as in replays and deployment.
   arm_hold_fraction: 0.5
+  # Run N: waist roll moved halfway to a level torso during the climb, ramped in. Without
+  # training it cuts the roll from 20 to 16 deg at 20 cm but costs reach (falls 3 to 11 of 140).
+  waist_level_fraction: 0.5
+  waist_level_ramp_iterations: 1000
   enabled: true
   teacher_onnx: /workspace/unitree_rl_lab/deploy/robots/g1_29dof/config/policy/velocity/v0/exported/policy.onnx
   teacher_observation_dim: 480
