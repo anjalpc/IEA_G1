@@ -276,6 +276,23 @@ def hold_arm_actions(executed, held, weight, arm_mask):
     return executed * (1.0 - w) + held * w
 
 
+WAIST_ROLL = BODY_JOINTS.index("waist_roll_joint")
+NEWEST_GRAVITY = slice(27, 30)  # projected gravity in the policy observation, last of 5 frames
+
+
+def level_waist_residual(residual, teacher, gravity, fraction, *, scale, clip, default_rad, action_scale):
+    """Patch 133: raw waist roll residual [N] that moves the waist roll command
+    ``fraction`` of the way to a level torso (waist roll = minus pelvis roll),
+    inside the policy's own limit +-``clip``.
+
+    residual, teacher: raw waist roll values [N]; gravity: [N,3] in the pelvis frame.
+    """
+    pelvis_roll = torch.atan2(-gravity[:, 1], -gravity[:, 2])
+    level = (-pelvis_roll - default_rad) / action_scale
+    command = teacher + residual.clamp(-clip, clip) * scale
+    return (((1.0 - fraction) * command + fraction * level - teacher) / scale).clamp(-clip, clip)
+
+
 KNEE_JOINTS = ("left_knee_joint", "right_knee_joint")
 
 
@@ -378,6 +395,7 @@ class FrozenBalanceResidualWrapper:
         knee_floor_ramp_iterations: int = 0,
         arm_hold_fraction: float | None = None,
         arm_hold_ramp_iterations: int = 0,
+        waist_level_fraction: float | None = None,
         action_delay_steps: int = 0,
         action_delay_ms: tuple[int, int] = (0, 0),
     ) -> None:
@@ -419,6 +437,13 @@ class FrozenBalanceResidualWrapper:
         if self._arm_hold and residual_gate != "after_stop":
             raise ValueError("arm hold needs residual_gate after_stop")
         self._arm_held = None
+        # Patch 133: waist roll command moved this fraction of the way to a level torso.
+        self._waist_level = None if waist_level_fraction is None else float(waist_level_fraction)
+        if self._waist_level is not None and not 0.0 <= self._waist_level <= 1.0:
+            raise ValueError("waist_level_fraction must be in [0, 1]")
+        if self._waist_level is not None and residual_gate != "after_stop":
+            raise ValueError("waist_level_fraction needs residual_gate after_stop")
+        self._waist_terms = None
         self._start_raw_s = float(teacher_start_raw_s)
         # Patch 81: one-sided teacher until the first step lands (cap
         # teacher_start_raw_s), not for a fixed time: a 1 s command ramp
@@ -486,6 +511,7 @@ class FrozenBalanceResidualWrapper:
                 "arm_hold_during_climb": self._arm_hold,
                 "arm_hold_fraction": self._arm_fraction,
                 "arm_hold_ramp_iterations": self._arm_ramp,
+                "waist_level_fraction": self._waist_level,
                 "knee_target_floor_rad": self._knee_floor_rad,
                 "knee_floor_ramp_iterations": self._knee_floor_ramp,
                 "teacher_start_raw_s": self._start_raw_s,
@@ -517,10 +543,13 @@ class FrozenBalanceResidualWrapper:
             int(self.teacher_metadata["observation_dim"]),
         )
 
+        with torch.no_grad():
+            teacher_actions = self._teacher(policy_obs)
+        if self._waist_level is not None:
+            residual_actions = self._level_waist(residual_actions, teacher_actions, policy_obs)
         if self._gate in ("stair_tiles", "walk_in", "after_stop"):
             residual_actions = self._gated(residual_actions)
         with torch.no_grad():
-            teacher_actions = self._teacher(policy_obs)
             if self._start_raw_s > 0.0:
                 teacher_actions = self._raw_start(policy_obs, teacher_actions)
 
@@ -661,6 +690,27 @@ class FrozenBalanceResidualWrapper:
         floor = ramped(KNEE_HARD_STOP_RAD, self._knee_floor_rad, self._knee_floor_ramp, int(env.common_step_counter))
         return (floor - self._knee_default) / self._knee_scale
 
+    def _level_waist(self, residual_actions, teacher_actions, policy_obs):
+        """level_waist_residual on the waist roll column. Before the gate, so it
+        fades in and out with the residual; where the gate is open the teacher
+        is the averaged one used here."""
+        if self._waist_terms is None:
+            env = self.unwrapped
+            robot = env.scene["robot"]
+            ids, _ = robot.find_joints(["waist_roll_joint"])
+            clip = self._residual_clip
+            self._waist_terms = dict(
+                scale=float(self._scale[WAIST_ROLL]),
+                clip=float(clip if clip.ndim == 0 else clip[WAIST_ROLL]),
+                default_rad=float(robot.data.default_joint_pos[0, ids[0]]),
+                action_scale=float(env.cfg.actions.JointPositionAction.scale))
+            print(f"[balance_residual] waist roll {self._waist_level:.2f} of the way to a level torso, {self._waist_terms}", flush=True)
+        out = residual_actions.clone()
+        out[:, WAIST_ROLL] = level_waist_residual(
+            residual_actions[:, WAIST_ROLL], teacher_actions[:, WAIST_ROLL], policy_obs[:, NEWEST_GRAVITY],
+            self._waist_level, **self._waist_terms)
+        return out
+
     def _hold_arms(self, executed):
         """Capture the executed arm action while the gate is closed; once it
         opens, blend the arms to that captured pose (hold_arm_actions)."""
@@ -752,6 +802,7 @@ def wrap_balance_residual_from_config(wrapped, resolved_config: dict[str, Any], 
         knee_floor_ramp_iterations=int(cfg.get("knee_floor_ramp_iterations", 0)) if training else 0,
         arm_hold_fraction=cfg.get("arm_hold_fraction"),
         arm_hold_ramp_iterations=int(cfg.get("arm_hold_ramp_iterations", 0)) if training else 0,
+        waist_level_fraction=cfg.get("waist_level_fraction"),
         action_delay_steps=(dr or {}).get("action_delay_steps", 0),
         action_delay_ms=(dr or {}).get("action_delay_ms", (0, 0)),
     )

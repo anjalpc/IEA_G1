@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 import tempfile
 import unittest
 from pathlib import Path
@@ -522,3 +523,62 @@ def test_delay_ms_must_fit_the_physics_step():
     env = SimpleNamespace(physics_dt=0.002, step_dt=0.02)
     with pytest.raises(ValueError):
         FrozenBalanceResidualWrapper._install_delay_ms(SimpleNamespace(unwrapped=env, _action_delay_ms=5))
+
+def _gravity(roll, pitch=0.0):
+    """Projected gravity [1,3] of a pelvis with this roll and pitch."""
+    return torch.tensor([[math.sin(pitch), -math.sin(roll) * math.cos(pitch), -math.cos(roll) * math.cos(pitch)]])
+
+
+def test_level_waist_residual_moves_the_waist_towards_a_level_torso():
+    # Patch 133: raw units, waist scale 0.15, limit +-2, action scale 0.25 rad.
+    from simulation.isaac_lab.g1_stairs.residual.wrapper import level_waist_residual
+    k = dict(scale=0.15, clip=2.0, default_rad=0.0, action_scale=0.25)
+    r, t = torch.tensor([0.8]), torch.tensor([0.1])
+    target = lambda raw: 0.25 * (t + raw * 0.15).item()
+    assert torch.allclose(level_waist_residual(r, t, _gravity(0.3), 0.0, **k), r)       # off: unchanged
+    for roll in (0.05, -0.05):                                                            # full: waist = -pelvis roll
+        assert abs(target(level_waist_residual(r, t, _gravity(roll, 0.2), 1.0, **k)) + roll) < 1e-6
+    half = target(level_waist_residual(r, t, _gravity(0.05), 0.5, **k))
+    assert abs(half - 0.5 * (target(r) - 0.05)) < 1e-6
+    assert level_waist_residual(r, t, _gravity(0.5), 1.0, **k).item() == -2.0             # own limit kept
+    # left and right are treated alike
+    a = level_waist_residual(r, t, _gravity(0.07), 0.5, **k)
+    b = level_waist_residual(-r, -t, _gravity(-0.07), 0.5, **k)
+    assert torch.allclose(a, -b)
+
+
+def test_waist_level_in_a_full_step_changes_only_the_waist_while_the_gate_is_open():
+    from types import SimpleNamespace as NS
+    from simulation.isaac_lab.g1_stairs.residual import wrapper as W
+    teacher = torch.linspace(-0.4, 0.4, 29)[None]
+    policy = torch.full((1, 29), 0.5)
+    obs = torch.zeros(1, 688); obs[0, 15:27] = 9.0; obs[0, 27:30] = _gravity(0.06)[0]  # older frames differ
+    robot = NS(find_joints=lambda names: ([13], names), data=NS(default_joint_pos=torch.zeros(1, 29)))
+    env = NS(scene={"robot": robot}, cfg=NS(actions=NS(JointPositionAction=NS(scale=0.25))))
+
+    def run(level, gate):
+        w = object.__new__(W.FrozenBalanceResidualWrapper); sent = []
+        w._wrapped = NS(unwrapped=env, step=lambda a: (sent.append(a), (obs,))[1])
+        w._last_observations, w.teacher_metadata, w._teacher = obs, {"observation_dim": 480}, lambda o: teacher
+        w._gate, w._gated = "after_stop", lambda r: r.clamp(-2, 2) * gate
+        w._start_raw_s, w._scale, w._residual_clip, w._executed_clip = 0.0, torch.full((29,), 0.15), torch.tensor(2.0), 7.0
+        w._arm_hold, w._knee_floor_rad, w._delay_installed = False, None, True
+        w._waist_level, w._waist_terms = level, None
+        w.step(policy)
+        return sent[0][0]
+
+    off, on = run(None, 1.0), run(0.5, 1.0)
+    i = W.WAIST_ROLL
+    assert (off != on).nonzero().flatten().tolist() == [i]
+    assert abs(on[i].item() - 0.5 * (off[i].item() - 0.06 / 0.25)) < 1e-5
+    assert torch.equal(run(None, 0.0), run(0.5, 0.0))      # gate closed: Unitree alone
+    assert torch.equal(policy, torch.full((1, 29), 0.5))    # the policy's own output is not modified
+
+
+def test_waist_level_options_are_checked():
+    import pytest
+    from simulation.isaac_lab.g1_stairs.residual.wrapper import FrozenBalanceResidualWrapper
+    with pytest.raises(ValueError, match="must be in"):
+        FrozenBalanceResidualWrapper(object(), teacher_onnx="unused.onnx", scale_by_joint={}, residual_gate="after_stop", waist_level_fraction=1.5)
+    with pytest.raises(ValueError, match="needs residual_gate"):
+        FrozenBalanceResidualWrapper(object(), teacher_onnx="unused.onnx", scale_by_joint={}, waist_level_fraction=0.5)
