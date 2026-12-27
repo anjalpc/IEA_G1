@@ -649,6 +649,11 @@ def audit_after_step(env):
             clock_state.on_plan[finished] = False
             clock_state.climbed[finished] = True
             clock_state.assigned[finished] = -1     # new rolling window next step
+            # Run N: the plan ends with a landing inside that foot's swing window,
+            # so the new window went to the foot that had just landed: 156100
+            # unloaded and dragged it back 1.2 cm in 60 of 60 climbs.
+            if env.cfg.footstep_clock.get("other_foot_after_climb", False):
+                clock_state.end_swing(finished, feet[:, 0])
             # Force a progress reset on the first rolling target: its window
             # id can equal the finished plan's last index, whose best
             # distance was just set to infinity.

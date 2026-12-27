@@ -554,16 +554,16 @@ def test_waist_level_in_a_full_step_changes_only_the_waist_while_the_gate_is_ope
     policy = torch.full((1, 29), 0.5)
     obs = torch.zeros(1, 688); obs[0, 15:27] = 9.0; obs[0, 27:30] = _gravity(0.06)[0]  # older frames differ
     robot = NS(find_joints=lambda names: ([13], names), data=NS(default_joint_pos=torch.zeros(1, 29)))
-    env = NS(scene={"robot": robot}, cfg=NS(actions=NS(JointPositionAction=NS(scale=0.25))))
+    env = NS(common_step_counter=24 * 500, scene={"robot": robot}, cfg=NS(actions=NS(JointPositionAction=NS(scale=0.25))))
 
-    def run(level, gate):
+    def run(level, gate, ramp=0):
         w = object.__new__(W.FrozenBalanceResidualWrapper); sent = []
         w._wrapped = NS(unwrapped=env, step=lambda a: (sent.append(a), (obs,))[1])
         w._last_observations, w.teacher_metadata, w._teacher = obs, {"observation_dim": 480}, lambda o: teacher
         w._gate, w._gated = "after_stop", lambda r: r.clamp(-2, 2) * gate
         w._start_raw_s, w._scale, w._residual_clip, w._executed_clip = 0.0, torch.full((29,), 0.15), torch.tensor(2.0), 7.0
         w._arm_hold, w._knee_floor_rad, w._delay_installed = False, None, True
-        w._waist_level, w._waist_terms = level, None
+        w._waist_level, w._waist_terms, w._waist_ramp = level, None, ramp
         w.step(policy)
         return sent[0][0]
 
@@ -571,6 +571,7 @@ def test_waist_level_in_a_full_step_changes_only_the_waist_while_the_gate_is_ope
     i = W.WAIST_ROLL
     assert (off != on).nonzero().flatten().tolist() == [i]
     assert abs(on[i].item() - 0.5 * (off[i].item() - 0.06 / 0.25)) < 1e-5
+    assert torch.allclose(run(0.5, 1.0, ramp=1000)[i], run(0.25, 1.0)[i])   # iteration 500 of a 1000 ramp
     assert torch.equal(run(None, 0.0), run(0.5, 0.0))      # gate closed: Unitree alone
     assert torch.equal(policy, torch.full((1, 29), 0.5))    # the policy's own output is not modified
 
@@ -580,5 +581,7 @@ def test_waist_level_options_are_checked():
     from simulation.isaac_lab.g1_stairs.residual.wrapper import FrozenBalanceResidualWrapper
     with pytest.raises(ValueError, match="must be in"):
         FrozenBalanceResidualWrapper(object(), teacher_onnx="unused.onnx", scale_by_joint={}, residual_gate="after_stop", waist_level_fraction=1.5)
+    with pytest.raises(ValueError, match="waist_level_ramp_iterations"):
+        FrozenBalanceResidualWrapper(object(), teacher_onnx="unused.onnx", scale_by_joint={}, residual_gate="after_stop", waist_level_ramp_iterations=100)
     with pytest.raises(ValueError, match="needs residual_gate"):
         FrozenBalanceResidualWrapper(object(), teacher_onnx="unused.onnx", scale_by_joint={}, waist_level_fraction=0.5)

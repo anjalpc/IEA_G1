@@ -23,6 +23,7 @@ class ClockConfigTests(unittest.TestCase):
                        {"max_stride_m": 2.0},
                        {"typo": 1},
                        {"approach_step_tolerance": 1.0},
+                       {"other_foot_after_climb": 1},
                        {"period_s": [0.6, 1.2]}):          # old key
             with self.assertRaises(ValueError):
                 fc.validate_clock_cfg({**self.GOOD, **change})
@@ -533,6 +534,22 @@ class ApplyRollingClockTests(unittest.TestCase):
         self.assertFalse(bool(self.handover[1]))                  # never re-enters a plan
         self.assertTrue(bool(rows[1]) and bool(walking[1]))
         self.assertAlmostEqual(targets[1, 0, 0].item(), 0.2, places=6)  # normal step
+
+    def test_after_the_climb_the_other_foot_steps_next(self):
+        # the plan ends while the foot that landed is still in its swing window
+        for foot, phase in ((0, 0.35), (1, 0.80)):
+            for ended in (False, True):
+                with self.subTest(foot=foot, ended=ended):
+                    self.setUp()
+                    self.state.climbed[1] = True
+                    self.state.phase[:] = phase
+                    if ended:
+                        self.state.end_swing(torch.tensor([False, True, False]), torch.full((3,), foot))
+                        self.assertAlmostEqual(self.state.phase[0].item(), phase, places=6)   # other rows stay
+                    _, _, _, feet, _ = self.run_once()
+                    self.assertEqual(feet[1, 0].item(), 1 - foot if ended else foot)
+                    swing, _ = fc.clock_schedule(self.state.phase)
+                    self.assertEqual(bool(swing[1].any()), not ended)      # both feet down first
 
     def test_rolling_targets_take_the_terrain_height(self):
         targets = torch.full((3, 2, 4), 9.0)

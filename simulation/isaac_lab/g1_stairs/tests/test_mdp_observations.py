@@ -36,6 +36,22 @@ class PhaseBindingTests(TestCase):
         self.assertEqual(tuple(calls[0][1].shape), (1,))
         self.assertIn(int(calls[0][1][0]), (0, 1))
 
+    def test_given_first_foot_is_the_foot_the_clock_moves_first(self):
+        from simulation.isaac_lab.g1_stairs.footsteps.clock import RollingClockState, clock_schedule
+        env, coord = self.build()
+        env.num_envs, env.device = 4, torch.device("cpu")
+        env.cfg.footstep_clock = {"period_jitter": 0.0}
+        coord.reset = lambda ids, first_foot=None: None
+        state = RollingClockState(4, "cpu")
+        wanted = torch.tensor([1, 0, 1])
+        with (patch.object(phase, 'ensure_coordinator', return_value=coord),
+              patch.object(phase, 'ensure_rolling_clock', return_value=state)):
+            for _ in range(5):                                  # the draw would differ sooner or later
+                state.phase[0] = 0.3
+                phase.reset_footsteps_with_phase(env, torch.tensor([1, 2, 3]), first_foot=wanted)
+                self.assertEqual(clock_schedule(state.phase)[1][1:].tolist(), wanted.tolist())
+                self.assertAlmostEqual(state.phase[0].item(), 0.3, places=6)
+
     def test_lead_foot_is_balanced(self):
         torch.manual_seed(0)
         feet = phase.random_first_foot(10000, torch.device("cpu"))

@@ -182,6 +182,8 @@ def reset_footsteps_with_phase(env, env_ids, first_foot=None):
     state = ensure_rolling_clock(env)
     if state is not None:
         state.reset(env_ids, env.cfg.footstep_clock["period_jitter"])
+        if first_foot is not None:      # the clock, not the plan, picks the first step
+            state.phase[ids] = 0.5 * first_foot.to(state.phase.dtype)
 
     if hasattr(env, "_g1_footstep_best_distance"):
         env._g1_footstep_best_distance[ids] = float("inf")

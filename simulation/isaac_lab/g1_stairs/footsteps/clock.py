@@ -121,7 +121,8 @@ def validate_clock_cfg(cfg) -> dict | None:
     optional = {"period_stairs_per_m", "period_stairs_rise_from_m", "period_level_s",
                 "level_rewards_off", "level_rewards_start_s", "level_rewards_paid_after_climb",
                 "walk_in", "pre_riser", "tread_heel_zero_m",
-                "tread_toe_zero_m", "landing_toe_clearance_m", "approach_step_tolerance"}
+                "tread_toe_zero_m", "landing_toe_clearance_m", "approach_step_tolerance",
+                "other_foot_after_climb"}
     unknown = set(cfg) - required - optional
     if unknown:
         raise ValueError(f"unknown footstep_clock keys: {sorted(unknown)}")
@@ -156,6 +157,10 @@ def validate_clock_cfg(cfg) -> dict | None:
         if not 0.0 <= float(tolerance) <= 0.75:
             raise ValueError("footstep_clock.approach_step_tolerance must be in [0, 0.75]")
         out_level["approach_step_tolerance"] = float(tolerance)
+    if "other_foot_after_climb" in cfg:
+        if not isinstance(cfg["other_foot_after_climb"], bool):
+            raise ValueError("footstep_clock.other_foot_after_climb must be true or false")
+        out_level["other_foot_after_climb"] = cfg["other_foot_after_climb"]
     off = cfg.get("level_rewards_off", False)
     if not isinstance(off, bool):
         raise ValueError("footstep_clock.level_rewards_off must be true or false")
@@ -585,6 +590,12 @@ class RollingClockState:
         self.heading_valid[ids] = False     # set from the root yaw on first use
         self.violations[ids] = False
         self.nose_window[ids] = 0
+
+    def end_swing(self, rows, foot):
+        """Phase of ``rows`` [N] to the end of ``foot``'s [N] swing window: the
+        other foot is next."""
+        ended = torch.where(foot == 0, DOUBLE_SUPPORT_FRACTION + SINGLE_SUPPORT_FRACTION, 0.0)
+        self.phase = torch.where(rows, ended.to(self.phase.dtype), self.phase)
 
     def advance(self, dt, rows, yaw_rate_error=None):
         """Move the phase of walking rows by dt.

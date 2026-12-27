@@ -396,6 +396,7 @@ class FrozenBalanceResidualWrapper:
         arm_hold_fraction: float | None = None,
         arm_hold_ramp_iterations: int = 0,
         waist_level_fraction: float | None = None,
+        waist_level_ramp_iterations: int = 0,
         action_delay_steps: int = 0,
         action_delay_ms: tuple[int, int] = (0, 0),
     ) -> None:
@@ -443,6 +444,9 @@ class FrozenBalanceResidualWrapper:
             raise ValueError("waist_level_fraction must be in [0, 1]")
         if self._waist_level is not None and residual_gate != "after_stop":
             raise ValueError("waist_level_fraction needs residual_gate after_stop")
+        self._waist_ramp = int(waist_level_ramp_iterations)
+        if self._waist_ramp < 0 or (self._waist_ramp and self._waist_level is None):
+            raise ValueError("waist_level_ramp_iterations must be >= 0 and needs waist_level_fraction")
         self._waist_terms = None
         self._start_raw_s = float(teacher_start_raw_s)
         # Patch 81: one-sided teacher until the first step lands (cap
@@ -512,6 +516,7 @@ class FrozenBalanceResidualWrapper:
                 "arm_hold_fraction": self._arm_fraction,
                 "arm_hold_ramp_iterations": self._arm_ramp,
                 "waist_level_fraction": self._waist_level,
+                "waist_level_ramp_iterations": self._waist_ramp,
                 "knee_target_floor_rad": self._knee_floor_rad,
                 "knee_floor_ramp_iterations": self._knee_floor_ramp,
                 "teacher_start_raw_s": self._start_raw_s,
@@ -705,10 +710,11 @@ class FrozenBalanceResidualWrapper:
                 default_rad=float(robot.data.default_joint_pos[0, ids[0]]),
                 action_scale=float(env.cfg.actions.JointPositionAction.scale))
             print(f"[balance_residual] waist roll {self._waist_level:.2f} of the way to a level torso, {self._waist_terms}", flush=True)
+        fraction = ramped(0.0, self._waist_level, self._waist_ramp, int(self.unwrapped.common_step_counter))
         out = residual_actions.clone()
         out[:, WAIST_ROLL] = level_waist_residual(
             residual_actions[:, WAIST_ROLL], teacher_actions[:, WAIST_ROLL], policy_obs[:, NEWEST_GRAVITY],
-            self._waist_level, **self._waist_terms)
+            fraction, **self._waist_terms)
         return out
 
     def _hold_arms(self, executed):
@@ -803,6 +809,7 @@ def wrap_balance_residual_from_config(wrapped, resolved_config: dict[str, Any], 
         arm_hold_fraction=cfg.get("arm_hold_fraction"),
         arm_hold_ramp_iterations=int(cfg.get("arm_hold_ramp_iterations", 0)) if training else 0,
         waist_level_fraction=cfg.get("waist_level_fraction"),
+        waist_level_ramp_iterations=int(cfg.get("waist_level_ramp_iterations", 0)) if training else 0,
         action_delay_steps=(dr or {}).get("action_delay_steps", 0),
         action_delay_ms=(dr or {}).get("action_delay_ms", (0, 0)),
     )
