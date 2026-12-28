@@ -374,6 +374,56 @@ class EdgeClearanceTests(unittest.TestCase):
             cached_edge_clearance(SimpleNamespace(num_envs=2, step_dt=0.02))
 
 
+class SwingSidewaysTests(unittest.TestCase):
+    """Left foot swings, right foot stands. Path = (y, z) per step in cm; first and last are on the ground."""
+
+    def swing(self, path, rows=True, flip=1.0):
+        from simulation.isaac_lab.g1_stairs.mdp.rewards import swing_sideways
+        state = torch.zeros(1, 2, 4)
+        before = torch.tensor([[True, True]])
+        paid = []
+        for i, (y, z) in enumerate(path):
+            now = torch.tensor([[i in (0, len(path) - 1), True]])
+            y_now, z_now = torch.tensor([[flip * y, -11.75]]) / 100, torch.tensor([[z, 0.0]]) / 100
+            cost, state = swing_sideways(y_now, z_now, now, before, state, torch.tensor([rows]))
+            paid.append(cost.item())
+            before = now
+        self.assertEqual(paid[:-1], [0.0] * (len(path) - 1))      # only at the landing
+        return paid[-1]
+
+    def test_moving_over_steadily_is_free(self):
+        self.assertEqual(self.swing([(12, 0), (12, 2), (12, 0)]), 0.0)
+        self.assertEqual(self.swing([(12, 0), (9, 5), (6, 5), (3, 0)]), 0.0)
+        self.assertEqual(self.swing([(3, 0), (7, 5), (12, 5), (18, 0)]), 0.0)
+
+    def test_unitree_walk_is_free(self):
+        self.assertEqual(self.swing([(12, 0), (12.7, 2), (12, 0)]), 0.0)
+
+    def test_detour_on_the_ground(self):
+        self.assertAlmostEqual(self.swing([(12, 0), (15, 2), (12, 0)]), 1.0, places=4)       # out and back
+        self.assertAlmostEqual(self.swing([(12, 0), (10, 2), (14, 2), (12, 0)]), 1.5, places=4)   # both ways
+        self.assertAlmostEqual(self.swing([(12, 0), (15, 2), (13, 0)]), 0.5, places=4)       # lands further out
+        self.assertEqual(self.swing([(12, 0), (40, 2), (12, 0)]), 2.0)
+
+    def test_the_way_up_has_more_room(self):
+        ground, step = (self.swing([(12, 0), (3, 20), (12, z)]) for z in (0, 40))
+        self.assertAlmostEqual(step, (0.09 - 0.01) / (0.02 + 0.4 * 0.4), places=4)
+        self.assertGreater(ground, step)
+
+    def test_mirrored_and_other_rows(self):
+        path = [(12, 0), (10, 2), (14, 2), (12.5, 0)]
+        self.assertAlmostEqual(self.swing(path), self.swing(path, flip=-1.0), places=5)
+        self.assertEqual(self.swing(path, rows=False), 0.0)
+
+    def test_paid_once_per_event(self):
+        from types import SimpleNamespace
+        from simulation.isaac_lab.g1_stairs.mdp.rewards import cached_swing_sideways
+        env = SimpleNamespace(num_envs=2, step_dt=0.02, _g1_footstep_swing_sideways=torch.tensor([0.0, 0.5]))
+        torch.testing.assert_close(cached_swing_sideways(env) * env.step_dt, torch.tensor([0.0, 0.5]))
+        with self.assertRaises(RuntimeError):
+            cached_swing_sideways(SimpleNamespace(num_envs=2, step_dt=0.02))
+
+
 class TorsoRollTests(unittest.TestCase):
     @staticmethod
     def _quat(roll, pitch, yaw):

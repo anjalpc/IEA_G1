@@ -155,6 +155,12 @@ TREAD_HEEL_ZERO_M = None
 # riser 3, where the simulated foot touches it: 10 of 22 strike robots. Set
 # from footstep_clock.tread_toe_zero_m (configure_tread_toe_zero).
 TREAD_TOE_ZERO_M = None
+# Run O: tread landings further than this to the side of their target lose pay,
+# down to TREAD_QUALITY_FLOOR at ``level_radius`` like every other target (None:
+# the side is not graded, as before). Run N landed treads 1 to 3 9.6, 7.5 and
+# 6.2 cm beside their targets at full pay. Set from
+# footstep_clock.tread_side_free_m (configure_tread_side_free).
+TREAD_SIDE_FREE_M = None
 # Patch 98: training acceptance needs the toe at least this far before the
 # next riser line on every tread, and before the first riser at the stop (None:
 # toe up to the riser line on treads, SPOT_TOE_CLEARANCE_M at the stop, as
@@ -183,6 +189,13 @@ def configure_tread_toe_zero(toe_zero_m) -> None:
     before the next riser line (None: off)."""
     global TREAD_TOE_ZERO_M
     TREAD_TOE_ZERO_M = None if toe_zero_m is None else float(toe_zero_m)
+
+
+def configure_tread_side_free(side_free_m) -> None:
+    """Run O: grade tread landings more than ``side_free_m`` beside their
+    target (None: off)."""
+    global TREAD_SIDE_FREE_M
+    TREAD_SIDE_FREE_M = None if side_free_m is None else float(side_free_m)
 
 
 def tread_placement_quality(*, sole_bounds, targets, feet, first_riser_x,
@@ -239,6 +252,10 @@ def tread_placement_quality(*, sole_bounds, targets, feet, first_riser_x,
         quality = torch.where(offset > 0, long, quality)
     level_long = 1.0 - (1.0 - TREAD_QUALITY_FLOOR) * (offset / (level_radius or 0.125)).clamp(0.0, 1.0)
     quality = torch.where((index == step_count - 1) & (offset > 0), level_long, quality)
+    if TREAD_SIDE_FREE_M is not None and level_radius is not None:
+        side = 0.5 * (b[:, 2] + b[:, 3]) - targets[:, 0, 1]
+        beside = ((side.abs() - TREAD_SIDE_FREE_M) / (level_radius - TREAD_SIDE_FREE_M)).clamp(0.0, 1.0)
+        quality = quality * (1.0 - (1.0 - TREAD_QUALITY_FLOOR) * beside)
     other = torch.ones_like(quality)
     if level_radius is not None:
         c = sole_centre[torch.arange(n, device=sole_centre.device), feet[:, 0].long(), :2]

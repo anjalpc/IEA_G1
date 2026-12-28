@@ -1076,10 +1076,13 @@ if walk_stop:
     if not isinstance(clock, dict) or not clock.get("enabled") or not isinstance(ctl, dict):
         sys.exit("run has no footstep_clock / balance_residual_control")
     # Without --ramp the run's own walk-in ramp (patch 84; 1.0 s before walk-in had one).
-    own = float((clock.get("walk_in") or {}).get("ramp_s", 1.0))
+    trained = clock.get("walk_in") or {}
+    own = float(trained.get("ramp_s", 1.0))
     clock["walk_in"] = {"enabled": True, "start_distance_m": 1.7, "stop_distance_m": [d, d],
                         "walk_speed_mps": 0.35, "ramp_s": float(ramp) if ramp else own,
                         "stop_ramp_s": 0.5, "settle_s": [1.0, 1.0]}
+    if "first_foot" in trained:  # lost before run O: 33 of 60 robots of run N started with the front foot
+        clock["walk_in"]["first_foot"] = trained["first_foot"]
     if ramp:  # patch 81b: --ramp also sets the walk-in speed-up (0 or 0.2-3 s)
         print(f"Probe: walk-in command ramps from 0 over {float(ramp)} s", file=sys.stderr)
     ctl["residual_gate"] = "after_stop"

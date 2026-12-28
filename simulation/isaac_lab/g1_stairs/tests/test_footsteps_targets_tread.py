@@ -205,6 +205,27 @@ class TreadPlacementQualityTests(unittest.TestCase):
         self.assertAlmostEqual(self.lq(heel=0.71, target_x=0.8, riser=0.0, dy=0.03), 1 - 0.5 * 0.03 / 0.125, places=4)
         self.assertAlmostEqual(self.lq(heel=1.785, target_x=1.875), 1.0, places=5)   # platform
 
+    def test_tread_graded_sideways_when_configured(self):
+        # Run O: free up to 4 cm beside the target, 0.5 at 12.5 cm, on top of the forward grade.
+        import simulation.isaac_lab.g1_stairs.footsteps.targets as ft
+        def q(dy, heel=1.02, target_x=1.11):
+            a = self.args(heel=heel, target_x=target_x)
+            a["sole_bounds"][:, 0, 2:4] += dy
+            b = a["sole_bounds"]
+            centre = torch.stack([0.5 * (b[..., 0] + b[..., 1]), 0.5 * (b[..., 2] + b[..., 3]), b[..., 4]], dim=-1)
+            return tread_placement_quality(**a, sole_centre=centre, level_radius=0.125).item()
+        self.assertAlmostEqual(q(0.10), 1.0, places=5)              # off by default
+        level = q(0.10, heel=0.71, target_x=0.8)
+        try:
+            ft.configure_tread_side_free(0.04)
+            for dy, expected in ((0.0, 1.0), (0.04, 1.0), (-0.04, 1.0), (0.0825, 0.75), (-0.0825, 0.75), (0.125, 0.5), (0.18, 0.5)):
+                with self.subTest(dy=dy):
+                    self.assertAlmostEqual(q(dy), expected, places=4)
+            self.assertAlmostEqual(q(0.0825, heel=1.0), 0.75 * (1 - 0.5 * 0.02 / 0.03), places=4)
+            self.assertAlmostEqual(q(0.10, heel=0.71, target_x=0.8), level, places=5)   # ground targets as before
+        finally:
+            ft.configure_tread_side_free(None)
+
     def test_pre_riser_graded_tightly_when_configured(self):
         # Patch 79: pre-riser target 16.3 cm before the riser, 0.5 at 2 cm x error.
         import simulation.isaac_lab.g1_stairs.footsteps.targets as ft

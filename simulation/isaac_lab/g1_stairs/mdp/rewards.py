@@ -409,6 +409,43 @@ def cached_edge_clearance(env):
     return _per_event(env, value)
 
 
+# Run O: sideways detour of a swing that is free. Unitree's own walk makes 0.5 cm
+# (99% below 0.7), run N 2 to 3.5 cm before the stairs and 4 to 18 cm on them.
+SWING_SIDE_FREE_M = 0.01
+SWING_SIDE_SCALE_M = 0.02        # beyond it, cost 1 per this much on level ground,
+SWING_SIDE_SCALE_PER_RISE = 0.4  # plus this share of the height the foot climbs
+SWING_SIDE_MAX = 2.0
+
+
+def swing_sideways(y, z, supported, prev_supported, swing, rows):
+    """[N] cost of swings that leave the way between lift-off and landing sideways,
+    one event per landing, summed over feet; and the updated swing state.
+
+    The detour is how far the sole swung beyond both its lift-off and its landing
+    place, left plus right: 0 for a foot that moves over steadily, wherever it
+    lands (tread_placement_quality grades the place). ``swing`` [N,2,4] holds the
+    lift-off y, lowest y, highest y and lift-off height; ``y``, ``z`` [N,2] are
+    course coordinates of the sole, ``rows`` [N] where landings count.
+    """
+    lift, low, high, lift_z = swing.unbind(-1)
+    low, high = torch.minimum(low, y), torch.maximum(high, y)
+    detour = (high - torch.maximum(lift, y)) + (torch.minimum(lift, y) - low)
+    scale = SWING_SIDE_SCALE_M + SWING_SIDE_SCALE_PER_RISE * (z - lift_z).abs()
+    cost = ((detour - SWING_SIDE_FREE_M) / scale).clamp(0.0, SWING_SIDE_MAX)
+    landed = supported & ~prev_supported & rows[:, None]
+    standing = torch.stack((y, y, y, z), dim=-1)
+    moving = torch.stack((lift, low, high, lift_z), dim=-1)
+    return (cost * landed).sum(dim=-1), torch.where(supported[..., None], standing, moving)
+
+
+def cached_swing_sideways(env):
+    """Sideways detours of the swinging feet; at most 2.0 per landing after dt scaling."""
+    value = getattr(env, "_g1_footstep_swing_sideways", None)
+    if value is None or value.shape != (env.num_envs,):
+        raise RuntimeError("missing cached swing sideways")
+    return _per_event(env, value)
+
+
 # Run L: torso side roll free up to this. Unitree's own walk-in rolls the torso
 # 3.6 deg from peak to peak (mean absolute 1.3), run K's climb 20 to 22.
 TORSO_ROLL_DEADBAND_RAD = 0.0524  # 3 deg

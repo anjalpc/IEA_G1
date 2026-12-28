@@ -121,7 +121,7 @@ def validate_clock_cfg(cfg) -> dict | None:
     optional = {"period_stairs_per_m", "period_stairs_rise_from_m", "period_level_s",
                 "level_rewards_off", "level_rewards_start_s", "level_rewards_paid_after_climb",
                 "walk_in", "pre_riser", "tread_heel_zero_m",
-                "tread_toe_zero_m", "landing_toe_clearance_m", "approach_step_tolerance",
+                "tread_toe_zero_m", "tread_side_free_m", "landing_toe_clearance_m", "approach_step_tolerance",
                 "other_foot_after_climb"}
     unknown = set(cfg) - required - optional
     if unknown:
@@ -204,6 +204,11 @@ def validate_clock_cfg(cfg) -> dict | None:
         if not 0.015 <= float(toe) <= 0.04:
             raise ValueError("footstep_clock.tread_toe_zero_m must be in [0.015, 0.04]")
         out_level["tread_toe_zero_m"] = float(toe)
+    side = cfg.get("tread_side_free_m")
+    if side is not None:
+        if not 0.0 <= float(side) <= 0.10:
+            raise ValueError("footstep_clock.tread_side_free_m must be in [0, 0.10]")
+        out_level["tread_side_free_m"] = float(side)
     clearance = cfg.get("landing_toe_clearance_m")
     if clearance is not None:
         # Patch 98: the simulated toe touches a riser 1.4-2.0 cm before it;
@@ -545,6 +550,7 @@ class RollingClockState:
         # whether prev_supported is from this episode (not the reset).
         self.prev_sole_vz = torch.zeros((num_envs, 2), device=self.device)
         self.prev_toe_x = torch.zeros((num_envs, 2), device=self.device)
+        self.swing_side = torch.zeros((num_envs, 2, 4), device=self.device)  # rewards.swing_sideways
         self.contact_armed = torch.zeros(num_envs, dtype=torch.bool, device=self.device)
         self.liftoff_x = torch.zeros((num_envs, 2), device=self.device)
         # An off-beat step happened since the last stair hit: the next hit

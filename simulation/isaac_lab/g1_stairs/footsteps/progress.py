@@ -401,6 +401,15 @@ def audit_after_step(env):
             course["first_riser_x"], course["tread_depth"], course["riser_height"],
             coordinator.runtime.step_count, climb_rows & clock_state.contact_armed)
         clock_state.prev_toe_x = toe_x.clone()
+        # Run O: sideways detour of each swing, on the same rows.
+        from ..mdp.rewards import swing_sideways
+        side_y, side_z = centre[..., 1], bounds[..., 4]
+        fresh = torch.stack((side_y, side_y, side_y, side_z), dim=-1)
+        clock_state.swing_side = torch.where(
+            clock_state.contact_armed[:, None, None], clock_state.swing_side, fresh)
+        env._g1_footstep_swing_sideways, clock_state.swing_side = swing_sideways(
+            side_y, side_z, supported, clock_state.prev_supported, clock_state.swing_side,
+            climb_rows & clock_state.contact_armed)
         # Landing impact on all tiles (before prev_supported moves on).
         sole_vz = sole_velocity[..., 2]
         impact = landing_impact(

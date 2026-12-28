@@ -263,6 +263,7 @@ class TraceWriter:
                 ),
                 "cached_torso_roll": cached("_g1_footstep_torso_roll"),
                 "cached_edge_clearance": cached("_g1_footstep_edge_clearance"),
+                "cached_swing_sideways": cached("_g1_footstep_swing_sideways"),
                 "acquisition_paid": (
                     bool(env._g1_footstep_acquisition_paid[i].item())
                     if hasattr(env, "_g1_footstep_acquisition_paid")
