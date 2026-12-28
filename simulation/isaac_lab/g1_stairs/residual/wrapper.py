@@ -233,6 +233,17 @@ def _policy_observation(observations: Any) -> torch.Tensor:
     )
 
 
+def floor_step_scale(on_plan, climbed, target_z, riser_height, fraction):
+    """[N] part of the residual that is used: ``fraction`` while the next foothold
+    is on the floor before the stairs, 1 on the stairs and after the climb.
+
+    Unitree's walk swings the foot straight, the residual turns the leg out: from
+    a stop at 0.4 m the foot of run N 158100 goes 4 cm sideways, 1 cm at one half.
+    """
+    floor = ~climbed & (~on_plan | (target_z < 0.5 * riser_height))
+    return torch.where(floor, fraction, 1.0)
+
+
 def residual_gate_weight(previous, active, reset, dt, fade_s):
     """Residual weight [N] for the stair-tile gate (patch 66, replay option).
 
@@ -397,6 +408,7 @@ class FrozenBalanceResidualWrapper:
         arm_hold_ramp_iterations: int = 0,
         waist_level_fraction: float | None = None,
         waist_level_ramp_iterations: int = 0,
+        floor_step_fraction: float | None = None,
         action_delay_steps: int = 0,
         action_delay_ms: tuple[int, int] = (0, 0),
     ) -> None:
@@ -448,6 +460,12 @@ class FrozenBalanceResidualWrapper:
         if self._waist_ramp < 0 or (self._waist_ramp and self._waist_level is None):
             raise ValueError("waist_level_ramp_iterations must be >= 0 and needs waist_level_fraction")
         self._waist_terms = None
+        # Patch 136: part of the residual used for steps on the floor before the stairs.
+        self._floor_step = None if floor_step_fraction is None else float(floor_step_fraction)
+        if self._floor_step is not None and not 0.0 <= self._floor_step <= 1.0:
+            raise ValueError("floor_step_fraction must be in [0, 1]")
+        if self._floor_step is not None and residual_gate != "after_stop":
+            raise ValueError("floor_step_fraction needs residual_gate after_stop")
         self._start_raw_s = float(teacher_start_raw_s)
         # Patch 81: one-sided teacher until the first step lands (cap
         # teacher_start_raw_s), not for a fixed time: a 1 s command ramp
@@ -517,6 +535,7 @@ class FrozenBalanceResidualWrapper:
                 "arm_hold_ramp_iterations": self._arm_ramp,
                 "waist_level_fraction": self._waist_level,
                 "waist_level_ramp_iterations": self._waist_ramp,
+                "floor_step_fraction": self._floor_step,
                 "knee_target_floor_rad": self._knee_floor_rad,
                 "knee_floor_ramp_iterations": self._knee_floor_ramp,
                 "teacher_start_raw_s": self._start_raw_s,
@@ -667,7 +686,13 @@ class FrozenBalanceResidualWrapper:
             env._g1_residual_gate_weight = self._gate_weight
             env._g1_gate_resync_clock = self._gate_resync
             clip = self._residual_clip.to(residual_actions.device)
-            return clamp_abs(residual_actions, clip) * self._gate_weight[:, None]
+            weight = self._gate_weight
+            if self._floor_step is not None:
+                from ..footsteps.progress import ensure_coordinator
+                targets, _, _ = ensure_coordinator(env).runtime.targets(**course)
+                weight = weight * floor_step_scale(clock.on_plan, clock.climbed, targets[:, 0, 2],
+                                                   course["riser_height"], self._floor_step)
+            return clamp_abs(residual_actions, clip) * weight[:, None]
         if self._gate_weight is None:
             self._gate_weight = active.to(residual_actions.dtype)
         self._gate_weight = residual_gate_weight(
@@ -810,6 +835,7 @@ def wrap_balance_residual_from_config(wrapped, resolved_config: dict[str, Any], 
         arm_hold_ramp_iterations=int(cfg.get("arm_hold_ramp_iterations", 0)) if training else 0,
         waist_level_fraction=cfg.get("waist_level_fraction"),
         waist_level_ramp_iterations=int(cfg.get("waist_level_ramp_iterations", 0)) if training else 0,
+        floor_step_fraction=cfg.get("floor_step_fraction"),
         action_delay_steps=(dr or {}).get("action_delay_steps", 0),
         action_delay_ms=(dr or {}).get("action_delay_ms", (0, 0)),
     )

@@ -576,6 +576,26 @@ def test_waist_level_in_a_full_step_changes_only_the_waist_while_the_gate_is_ope
     assert torch.equal(policy, torch.full((1, 29), 0.5))    # the policy's own output is not modified
 
 
+def test_floor_step_scale_only_acts_before_the_stairs():
+    from simulation.isaac_lab.g1_stairs.residual.wrapper import floor_step_scale
+    # walk-in plan, last floor step, tread 1, tread 3, after the climb; also on a 2 cm step
+    for h in (0.2, 0.02):
+        on_plan = torch.tensor([False, True, True, True, False])
+        climbed = torch.tensor([False, False, False, False, True])
+        z = h * torch.tensor([0.0, 0.0, 1.0, 3.0, 0.0])
+        out = floor_step_scale(on_plan, climbed, z, torch.full((5,), h), 0.5)
+        assert out.tolist() == [0.5, 0.5, 1.0, 1.0, 1.0]
+
+
+def test_floor_step_options_are_checked():
+    import pytest
+    from simulation.isaac_lab.g1_stairs.residual.wrapper import FrozenBalanceResidualWrapper
+    with pytest.raises(ValueError, match="floor_step_fraction must be in"):
+        FrozenBalanceResidualWrapper(object(), teacher_onnx="unused.onnx", scale_by_joint={}, residual_gate="after_stop", floor_step_fraction=1.5)
+    with pytest.raises(ValueError, match="floor_step_fraction needs"):
+        FrozenBalanceResidualWrapper(object(), teacher_onnx="unused.onnx", scale_by_joint={}, floor_step_fraction=0.5)
+
+
 def test_waist_level_options_are_checked():
     import pytest
     from simulation.isaac_lab.g1_stairs.residual.wrapper import FrozenBalanceResidualWrapper
