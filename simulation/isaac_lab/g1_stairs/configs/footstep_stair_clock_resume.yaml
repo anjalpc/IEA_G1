@@ -5,7 +5,7 @@ schema_version: 1
 # training, fill policy_initialization.source.sha256 from the checkpoint.
 experiment:
   id: footstep_stair_clock_resume
-  purpose: Run N (2000 it), resume run M model_156100 (halfway, not 157600). Straighter upper body and the right foot order at both ends of the climb. Waist rule 0.5 ramped in over 1000 it, the rear foot starts the climb, the other foot steps next after the last landing. Rewards unchanged. Seed 42, delay 5 to 15 ms, stops from 0.35 m, friction 0.6-1.0 held, randomisation 0.5, arm hold 0.5, knee floor 0.0.
+  purpose: Run O (2000 it), resume run N model_158100. Feet go straight to their places before and on the stairs. New cost for swings that go sideways and come back, and tread landings lose pay more than 4 cm beside their target. Everything else as run N. Seed 42, delay 5 to 15 ms, stops from 0.35 m, rear foot first, waist rule 0.5 held, friction 0.6-1.0 held, randomisation 0.5, arm hold 0.5, knee floor 0.0.
   type: footstep_curriculum_bootstrap
   meaningful_stair_training: false
 inheritance:
@@ -134,6 +134,9 @@ footstep_clock:
   tread_heel_zero_m: 0.0
   # Patch 92: long tread landings pay 1 at the target to 0 with the toe 2 cm before the next riser.
   tread_toe_zero_m: 0.02
+  # Run O: tread landings more than 4 cm beside their target lose pay, down to half at 12.5 cm.
+  # Run N landed treads 1 to 3 about 9.6, 7.5 and 6.2 cm beside them (20 cm) at full pay.
+  tread_side_free_m: 0.04
   walk_in:
     enabled: true
     start_distance_m: 1.7
@@ -192,8 +195,8 @@ domain_randomization:
 policy_initialization:
   type: rsl_rl_training_resume
   source:
-    path: /workspace/IEA_G1/experiments/g1_stairs/logs/rsl_rl/unitree_iea_g1_29dof_stairs_v0/footstep_stair_clock_resume_20261226_161826/model_156100.pt
-    sha256: 94b48069108c1675083334260b67ecf868294fda3647392d8d19440c1e80e3af
+    path: /workspace/IEA_G1/experiments/g1_stairs/logs/rsl_rl/unitree_iea_g1_29dof_stairs_v0/footstep_stair_clock_resume_20261227_220200/model_158100.pt
+    sha256: 956e2f0164ca2d95b17f1640c8420217abab5d01679adbbb6ddd8676838a4d6f
   critic_initialization: restored
   optimizer_initialization: restored
   locomotion_observations: 480
@@ -213,7 +216,7 @@ balance_residual_control:
   # Run N: waist roll moved halfway to a level torso during the climb, ramped in. Without
   # training it cuts the roll from 20 to 16 deg at 20 cm but costs reach (falls 3 to 11 of 140).
   waist_level_fraction: 0.5
-  waist_level_ramp_iterations: 1000
+  waist_level_ramp_iterations: 0  # run O: held, run N 158100 already learned it
   enabled: true
   teacher_onnx: /workspace/unitree_rl_lab/deploy/robots/g1_29dof/config/policy/velocity/v0/exported/policy.onnx
   teacher_observation_dim: 480
@@ -425,6 +428,9 @@ reward_experiment:
         # Run M: per step edge passed with less than 4 cm under the sole, 0 at 4 cm to 1 at 0 cm.
         # Run L costs about 3 per climb at 20 cm and 0.3 to 0.6 at 15 cm (a tread hit pays 3).
         edge_clearance: -2.0
+        # Run O: per landing, how far the foot swung sideways beyond lift-off and landing place, 1 cm free.
+        # Unitree's walk costs 0, run N about 3 per climb at 15 cm and 5 at 20 cm.
+        swing_sideways: -1.0
         # Landing impact, per touchdown: ((v - 0.3) / 0.3)^2 for the sole
         # downward speed v above 0.3 m/s (Unitree prior 0.20). Run
         # 20261031_212003 model_3700: 0.48 m/s flat, 0.81 m/s stairs (p90
