@@ -60,6 +60,22 @@ class BatchedFootstepTests(unittest.TestCase):
         self.assertTrue(valid[1, 0].item())
         self.assertFalse(valid[1, 1].item())
 
+def test_floor_landing_mask_accepts_a_tilted_foot_only_on_the_floor():
+    from simulation.isaac_lab.g1_stairs.footsteps.targets import floor_landing_mask
+    # tilted at the target | 13 cm short | on tread 1 | wrong foot loaded | tread target
+    x = torch.tensor([0.89, 0.74, 0.90, 0.89, 1.11])
+    z = torch.tensor([0.006, 0.0, 0.15, 0.0, 0.15])
+    target = torch.tensor([[0.87, 0.1, 0.0, 0.0]] * 4 + [[1.11, 0.1, 0.15, 0.0]])
+    n = len(x)
+    supported = torch.tensor([[True, False]] * 3 + [[False, True], [True, False]])
+    out = floor_landing_mask(
+        sole_centre=torch.stack((x, torch.full((n,), 0.1), z), -1)[:, None].expand(n, 2, 3),
+        supported=supported, targets=target[:, None].expand(n, 2, 4),
+        feet=torch.zeros(n, 2, dtype=torch.long), first_riser_x=torch.ones(n),
+        tread_depth=torch.full((n,), 0.25), riser_height=torch.full((n,), 0.15))
+    assert out.tolist() == [[True, False]] + [[False, False]] * 4
+
+
 if __name__ == '__main__':
     unittest.main()
 

@@ -1229,6 +1229,8 @@ if floor_step:
     if not 0.0 <= fs <= 1.0:
         sys.exit("--floor-step must be in [0, 1]")
     cfg["balance_residual_control"]["floor_step_fraction"] = fs
+    # judge those landings as the robot's program does (patch 137)
+    cfg["footstep_clock"]["floor_landing_by_contact"] = True
     print(f"Probe: residual at {fs:.2f} for steps on the floor before the stairs", file=sys.stderr)
 if knee_floor:
     try:

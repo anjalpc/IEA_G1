@@ -122,7 +122,7 @@ def validate_clock_cfg(cfg) -> dict | None:
                 "level_rewards_off", "level_rewards_start_s", "level_rewards_paid_after_climb",
                 "walk_in", "pre_riser", "tread_heel_zero_m",
                 "tread_toe_zero_m", "tread_side_free_m", "landing_toe_clearance_m", "approach_step_tolerance",
-                "other_foot_after_climb"}
+                "other_foot_after_climb", "floor_landing_by_contact"}
     unknown = set(cfg) - required - optional
     if unknown:
         raise ValueError(f"unknown footstep_clock keys: {sorted(unknown)}")
@@ -157,10 +157,11 @@ def validate_clock_cfg(cfg) -> dict | None:
         if not 0.0 <= float(tolerance) <= 0.75:
             raise ValueError("footstep_clock.approach_step_tolerance must be in [0, 0.75]")
         out_level["approach_step_tolerance"] = float(tolerance)
-    if "other_foot_after_climb" in cfg:
-        if not isinstance(cfg["other_foot_after_climb"], bool):
-            raise ValueError("footstep_clock.other_foot_after_climb must be true or false")
-        out_level["other_foot_after_climb"] = cfg["other_foot_after_climb"]
+    for key in ("other_foot_after_climb", "floor_landing_by_contact"):
+        if key in cfg:
+            if not isinstance(cfg[key], bool):
+                raise ValueError(f"footstep_clock.{key} must be true or false")
+            out_level[key] = cfg[key]
     off = cfg.get("level_rewards_off", False)
     if not isinstance(off, bool):
         raise ValueError("footstep_clock.level_rewards_off must be true or false")
