@@ -366,24 +366,29 @@ def qualified_tread_mask(*, sole_bounds, vertical_force, targets, feet, valid,
     return good & assigned & good_level[:, None] & valid[:, :1] & stairs
 
 
-def floor_landing_mask(*, sole_centre, supported, targets, feet, first_riser_x,
-                       tread_depth, riser_height):
-    """[N,2] the loaded target foot stands on its floor target before the stairs:
-    centre within half a tread of it along x, and within half a riser (at least
-    2 cm) in height. The deployment sequence judges landings this way.
+def contact_landing_mask(*, sole_centre, supported, targets, feet, first_riser_x,
+                         tread_depth, riser_height, step_count, judged):
+    """[N,2] the loaded target foot stands on its target: centre within half a
+    tread of it along x (on the platform also further on), and within half a
+    riser (at least 2 cm) in height. ``judged`` [N]: rows to judge. The
+    deployment sequence judges landings this way.
 
     The tread check wants a sole flat within 1 cm and the toe 2 cm before the
     riser; Unitree's walk touches down 1.1 cm tilted, so with half the residual
     the plan refused 53 of 390 good floor landings and asked for the step again
-    (run N 158100, replays gP, 2026-12-29).
+    (run N 158100, replays gP, 2026-12-29). On eight steps it refused landings
+    whose toes were 1 to 2 cm up at touchdown and flat 0.1 s later; a landing
+    counts only at touchdown, so 31 of 49 falls began there (gS, 2026-12-30).
     """
     target = targets[:, 0]
     offset = sole_centre - target[:, None, :3]
     tolerance = (0.5 * riser_height).clamp_min(0.02)
     assigned = feet[:, :1] == torch.arange(2, device=feet.device)[None]
-    floor = (riser_height > 0) & (target[:, 0] < first_riser_x)
-    return (floor[:, None] & assigned & supported
-            & (offset[..., 0].abs() <= 0.5 * tread_depth[:, None])
+    platform = target[:, 0] > first_riser_x + step_count * tread_depth
+    judged = judged & (riser_height > 0)
+    half = 0.5 * tread_depth[:, None]
+    return (judged[:, None] & assigned & supported
+            & (offset[..., 0] >= -half) & ((offset[..., 0] <= half) | platform[:, None])
             & (offset[..., 2].abs() <= tolerance[:, None]))
 
 

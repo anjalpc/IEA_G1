@@ -208,7 +208,7 @@ class TraceWriter:
             ]
 
             force_z = self.sensor.data.net_forces_w[
-                0, sensor_ids, 2
+                i, sensor_ids, 2
             ]
 
             def cached(name):

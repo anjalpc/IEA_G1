@@ -25,6 +25,7 @@ class ClockConfigTests(unittest.TestCase):
                        {"approach_step_tolerance": 1.0},
                        {"other_foot_after_climb": 1},
                        {"floor_landing_by_contact": "yes"},
+                       {"stair_landing_by_contact": 1},
                        {"period_s": [0.6, 1.2]}):          # old key
             with self.assertRaises(ValueError):
                 fc.validate_clock_cfg({**self.GOOD, **change})

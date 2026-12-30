@@ -32,7 +32,7 @@ from .clock import (
 from .mixing import course_exit_timeout, stair_escape, stair_steering, target_stalled
 from .targets import NOMINAL_FOOT_SEPARATION_M, approach_target_x
 from ..mdp.rewards import stair_ground_height
-from .targets import floor_landing_mask, qualified_tread_mask, qualified_flat_mask, tread_placement_quality
+from .targets import contact_landing_mask, qualified_tread_mask, qualified_flat_mask, tread_placement_quality
 from .sole import FOOT_BODY_NAMES
 from .sole import sole_state
 from ..terrain.geometry import extra_stair_length
@@ -250,9 +250,15 @@ def audit_after_step(env):
         plan_rows = plan_rows & ~rolling_rows
     course, targets = real_stair_frame(
         course, targets, stair_belief_offset(env), plan_rows)
-    # Patch 137: floor steps before the stairs judged as in the deployment sequence.
-    floor_by_contact = (not flat and clock_state is not None
-                        and env.cfg.footstep_clock.get("floor_landing_by_contact", False))
+    # Patches 137 and 139: floor steps, and treads and platform, judged as in
+    # the deployment sequence.
+    by_contact = None
+    if not flat and clock_state is not None:
+        clock_cfg = env.cfg.footstep_clock
+        by_contact = torch.where(
+            targets[:, 0, 0] < course["first_riser_x"],
+            torch.full_like(plan_rows, bool(clock_cfg.get("floor_landing_by_contact", False))),
+            torch.full_like(plan_rows, bool(clock_cfg.get("stair_landing_by_contact", False))))
     if flat:
         qualified = qualified_flat_mask(
             sole_centre=centre, sole_bounds=bounds,
@@ -281,13 +287,13 @@ def audit_after_step(env):
             half_width=float(cfg.size[1]) / 2,
             approach_steps=coordinator.runtime.approach_for(flat),
         )
-        if floor_by_contact:
-            before = targets[:, 0, 0] < course["first_riser_x"]
-            on_floor = floor_landing_mask(
+        if by_contact is not None and bool(by_contact.any()):
+            landed = contact_landing_mask(
                 sole_centre=centre, supported=supported, targets=targets, feet=feet,
                 first_riser_x=course["first_riser_x"], tread_depth=course["tread_depth"],
-                riser_height=course["riser_height"]) & valid[:, :1]
-            qualified = torch.where(before[:, None], on_floor, qualified)
+                riser_height=course["riser_height"], step_count=coordinator.runtime.step_count,
+                judged=by_contact) & valid[:, :1]
+            qualified = torch.where(by_contact[:, None], landed, qualified)
     if rolling_rows is not None:
         rolling_qualified = qualified_flat_mask(
             sole_centre=centre, sole_bounds=bounds,
@@ -589,9 +595,9 @@ def audit_after_step(env):
             step_targets = targets.clone()
             foot_x = centre[rows, feet[:, 0].long(), 0]
             step_targets[plan, 0, 0] = foot_x[plan]
-            if floor_by_contact:      # height already judged by floor_landing_mask
-                before = plan & (targets[:, 0, 0] < course["first_riser_x"])
-                step_targets[before, 0, 2] = centre[rows, feet[:, 0].long(), 2][before]
+            if by_contact is not None:      # height already judged by contact_landing_mask
+                judged = plan & by_contact
+                step_targets[judged, 0, 2] = centre[rows, feet[:, 0].long(), 2][judged]
             xy_tolerance = torch.where(
                 plan, torch.full_like(foot_x, STAIR_HIT_LATERAL_M),
                 torch.full_like(foot_x, 0.125))

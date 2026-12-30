@@ -60,20 +60,24 @@ class BatchedFootstepTests(unittest.TestCase):
         self.assertTrue(valid[1, 0].item())
         self.assertFalse(valid[1, 1].item())
 
-def test_floor_landing_mask_accepts_a_tilted_foot_only_on_the_floor():
-    from simulation.isaac_lab.g1_stairs.footsteps.targets import floor_landing_mask
-    # tilted at the target | 13 cm short | on tread 1 | wrong foot loaded | tread target
-    x = torch.tensor([0.89, 0.74, 0.90, 0.89, 1.11])
-    z = torch.tensor([0.006, 0.0, 0.15, 0.0, 0.15])
-    target = torch.tensor([[0.87, 0.1, 0.0, 0.0]] * 4 + [[1.11, 0.1, 0.15, 0.0]])
+def test_contact_landing_mask_judges_like_the_robot_program():
+    from simulation.isaac_lab.g1_stairs.footsteps.targets import contact_landing_mask
+    # tilted at the target | 13 cm short | on tread 1 | wrong foot loaded | tilted on tread 1
+    # | 13 cm short of tread 1 | 20 cm past the first platform target | row not judged
+    x = torch.tensor([0.89, 0.74, 0.90, 0.89, 1.12, 0.98, 2.075, 1.11])
+    z = torch.tensor([0.006, 0.0, 0.15, 0.0, 0.166, 0.15, 0.45, 0.15])
+    floor, tread, platform = [0.87, 0.1, 0.0, 0.0], [1.11, 0.1, 0.15, 0.0], [1.875, 0.1, 0.45, 0.0]
+    target = torch.tensor([floor] * 4 + [tread, tread, platform, tread])
     n = len(x)
-    supported = torch.tensor([[True, False]] * 3 + [[False, True], [True, False]])
-    out = floor_landing_mask(
+    supported = torch.tensor([[True, False]] * 3 + [[False, True]] + [[True, False]] * 4)
+    out = contact_landing_mask(
         sole_centre=torch.stack((x, torch.full((n,), 0.1), z), -1)[:, None].expand(n, 2, 3),
         supported=supported, targets=target[:, None].expand(n, 2, 4),
         feet=torch.zeros(n, 2, dtype=torch.long), first_riser_x=torch.ones(n),
-        tread_depth=torch.full((n,), 0.25), riser_height=torch.full((n,), 0.15))
-    assert out.tolist() == [[True, False]] + [[False, False]] * 4
+        tread_depth=torch.full((n,), 0.25), riser_height=torch.full((n,), 0.15), step_count=3,
+        judged=torch.arange(n) < 7)
+    assert not out[:, 1].any()
+    assert out[:, 0].tolist() == [True, False, False, False, True, False, True, False]
 
 
 if __name__ == '__main__':
