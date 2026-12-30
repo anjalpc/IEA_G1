@@ -5,9 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 
-
-# Patch 105: replays may use longer staircases than training (1-3 steps).
-MAX_REPLAY_STEP_COUNT = 12
+from ..terrain.geometry import MAX_STEP_COUNT, extend_course_for_steps
 
 
 @dataclass(frozen=True)
@@ -18,19 +16,6 @@ class AppliedReplayConfig:
     forward_velocity_mps: float
     lateral_velocity_mps: float = 0.0
     yaw_velocity_radps: float = 0.0
-
-
-def extend_course_for_steps(terrain_generator, stair_cfg, step_count, tread_depth_m) -> float:
-    """Patch 105: a replay staircase longer than the course tile gets a longer
-    tile (same approach and platform). Returns the extra episode time [s],
-    about 1 s per step beyond the trained 3."""
-    needed = stair_cfg.approach_length + step_count * tread_depth_m + stair_cfg.platform_length
-    if step_count <= 3 or needed <= stair_cfg.size[0]:
-        return 0.0
-    terrain_generator.size = (needed, terrain_generator.size[1])
-    for sub in terrain_generator.sub_terrains.values():
-        sub.size = terrain_generator.size
-    return 1.0 * (step_count - 3)
 
 
 # In training and in a trace batch the staircases stand side by side, so the height
@@ -94,7 +79,7 @@ def apply_resolved_replay_config(env_cfg, path: Path) -> AppliedReplayConfig:
     required_platform_continuation_m = float(terrain.get("required_platform_continuation_m", 2.0))
     if not 0.0 <= riser_height_m <= 0.20:
         raise ValueError("invalid resolved riser height")
-    if not 1 <= step_count <= MAX_REPLAY_STEP_COUNT:
+    if not 1 <= step_count <= MAX_STEP_COUNT:
         raise ValueError("invalid resolved step count")
 
     command = resolved.get("command", {})

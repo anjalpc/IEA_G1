@@ -15,7 +15,7 @@ footstep_clock.period_stairs_per_m; train-clean (--seeds): the curriculum's
 own verdict from the traced clean_violations.
 
 Course (env_cfg, unchanged since patch 21): first riser at x 1.00 m, treads
-0.25 m deep, 3 steps, platform from 1.75 m. Plan targets sit at tread centres.
+0.25 m deep, 3 steps unless metadata.json says otherwise (platform from 1.75 m). Plan targets sit at tread centres.
 """
 from __future__ import annotations
 
@@ -31,7 +31,6 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from gait_report import first_episode  # noqa: E402
 
 FIRST_RISER_M, TREAD_M, STEPS = 1.00, 0.25, 3
-PLATFORM_M = FIRST_RISER_M + STEPS * TREAD_M
 FOOT_FORCE = (6, 12)             # contact_net_forces_w rows of the two ankle roll links
 STRIKE_N = 50.0                  # horizontal force on a toe within 6 cm of a riser
 # Nose landing: a touchdown with the heel over the front edge of its tread and
@@ -71,17 +70,17 @@ def _slope(ts, ys):
     return sum((t - mt) * (y - my) for t, y in zip(ts, ys)) / den if den else None
 
 
-def episode(rows, stairs, tread=TREAD_M):
+def episode(rows, stairs, tread=TREAD_M, step_count=STEPS):
     """Per-episode measurements (course frame, first episode only).
 
-    tread: tread depth of the replay (metadata.json tread_depth_m, patch 93).
+    tread, step_count: staircase of the replay (metadata.json, patches 93 and 138).
 
     stride: same foot, lift-off to touchdown (>= 6 cm); knee: mean stance
     angle; toe-out: foot yaw minus pelvis yaw in stance, outwards positive;
     landing: median peak vertical force over 6 steps after touchdown; fall:
     terminated with the base tilted > 35 deg; stall: other termination."""
     rows = [r for r in first_episode(rows) if "footstep_landing_audit" in r]
-    platform = FIRST_RISER_M + STEPS * tread
+    platform = FIRST_RISER_M + step_count * tread
     o = rows[0]["env_origin_w"]
     ts, yaw, vx, cmd, knee = [], [], [], [], {0: [], 1: []}
     toe_out, land, steps = {0: [], 1: []}, {0: [], 1: []}, {0: [], 1: []}
@@ -110,7 +109,7 @@ def episode(rows, stairs, tread=TREAD_M):
             heel, toe = bounds[f][0], bounds[f][1]
             centre = 0.5 * (heel + toe)
             force = r["contact_net_forces_w"][FOOT_FORCE[f]]
-            if stairs and any(abs(toe - (FIRST_RISER_M + i * tread)) < 0.06 for i in range(STEPS)):
+            if stairs and any(abs(toe - (FIRST_RISER_M + i * tread)) < 0.06 for i in range(step_count)):
                 strikes += math.hypot(force[0], force[1]) > STRIKE_N
             if sup[f]:
                 knee[f].append(r["joint_pos_rad"][9 + f])
@@ -234,8 +233,9 @@ def main(argv=None):
         with path.open(encoding="utf-8") as stream:
             rows = [json.loads(line) for line in stream if line.strip()]
         meta = path.parent / "metadata.json"
-        tread = float(json.loads(meta.read_text()).get("tread_depth_m", TREAD_M)) if meta.is_file() else TREAD_M
-        groups.setdefault(ckpt, {}).setdefault(cm, []).append((seed, episode(rows, cm > 0, tread)))
+        course = json.loads(meta.read_text()) if meta.is_file() else {}
+        tread, step_count = float(course.get("tread_depth_m") or TREAD_M), int(course.get("step_count") or STEPS)
+        groups.setdefault(ckpt, {}).setdefault(cm, []).append((seed, episode(rows, cm > 0, tread, step_count)))
     if not groups:
         print(f"no traces under {args.directory}")
         return 2

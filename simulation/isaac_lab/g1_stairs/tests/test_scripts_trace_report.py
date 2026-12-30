@@ -39,3 +39,10 @@ def test_strike_rule_follows_the_tread_depth():
     assert trace_report.episode(rows, True)["strikes"] == 0
     assert trace_report.episode(rows, True, 0.25)["strikes"] == 0
     assert trace_report.episode(rows, True, 0.30)["strikes"] == 3
+
+
+def test_strike_rule_follows_the_number_of_steps():
+    # Toe 3 cm before riser 5 (x 2.00 m): on the platform of three steps, a strike on ten.
+    rows = [_row(0.02 * k, 1.97) for k in range(3)]
+    assert trace_report.episode(rows, True)["strikes"] == 0
+    assert trace_report.episode(rows, True, 0.25, 10)["strikes"] == 3

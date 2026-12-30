@@ -7,12 +7,12 @@ import torch
 
 from simulation.isaac_lab.g1_stairs.replay.config import (
     apply_resolved_replay_agent_config,
-    extend_course_for_steps,
     fixed_side_and_turn_commands,
     ramp_forward_command,
     resolved_replay_riser_height,
     widen_lone_course,
 )
+from simulation.isaac_lab.g1_stairs.terrain.geometry import extend_course_for_steps
 
 
 class ReplayRiserHeightTests(unittest.TestCase):

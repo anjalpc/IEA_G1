@@ -98,6 +98,28 @@ def nominal_staircase() -> StaircaseSpec:
     return StaircaseSpec()
 
 
+NOMINAL_STEP_COUNT = 3
+MAX_STEP_COUNT = 12
+
+
+def extra_stair_length(step_count: int, tread_depth: float) -> float:
+    """How much longer the staircase is than the nominal three steps [m]."""
+    return max(0, int(step_count) - NOMINAL_STEP_COUNT) * float(tread_depth)
+
+
+def extend_course_for_steps(terrain_generator, stair_cfg, step_count, tread_depth_m) -> float:
+    """A staircase longer than the course tile gets a longer tile (same
+    approach and platform). Returns the extra episode time [s], about 1 s per
+    step beyond the nominal three."""
+    needed = stair_cfg.approach_length + step_count * tread_depth_m + stair_cfg.platform_length
+    if step_count <= NOMINAL_STEP_COUNT or needed <= stair_cfg.size[0]:
+        return 0.0
+    terrain_generator.size = (needed, terrain_generator.size[1])
+    for sub in terrain_generator.sub_terrains.values():
+        sub.size = terrain_generator.size
+    return 1.0 * (step_count - NOMINAL_STEP_COUNT)
+
+
 def effective_platform_length(
     *,
     terrain_size_x: float,

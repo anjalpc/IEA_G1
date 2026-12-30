@@ -12,6 +12,7 @@ from simulation.isaac_lab.g1_stairs.footsteps.mixing import (
     validate_terrain_split,
 )
 from simulation.isaac_lab.g1_stairs.footsteps.targets import planned_target_batch
+from simulation.isaac_lab.g1_stairs.terrain.geometry import extra_stair_length
 from simulation.isaac_lab.g1_stairs.footsteps.targets import qualified_tread_mask
 
 SPLIT = {
@@ -80,6 +81,15 @@ class StairEscapeTests(unittest.TestCase):
         # Past the platform end on stairs is a time-out, not an escape.
         self.assertEqual(course_exit_timeout(xy, yaw, stairs).tolist(),
                          [False, False, False, False, True])
+
+    def test_longer_staircase_moves_the_course_end(self):
+        # Ten steps: 1.75 m longer, so the platform (from 3.5 m) keeps its full length.
+        xy = torch.tensor([[4.6, 0.0], [6.2, 0.0], [6.3, 0.0]])
+        stairs = torch.ones(3, dtype=torch.bool)
+        extra = extra_stair_length(10, 0.25)
+        self.assertEqual(course_exit_timeout(xy, torch.zeros(3), stairs, extra).tolist(),
+                         [False, False, True])
+        self.assertEqual([extra_stair_length(n, 0.25) for n in (1, 3)], [0.0, 0.0])
 
     def test_flat_envs_never_escape_only_time_out(self):
         xy = torch.tensor([[0.5, 0.7], [0.5, 1.6], [-1.6, 0.0]])

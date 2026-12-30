@@ -112,9 +112,11 @@ def target_stalled(since_advance_s, plan_active, on_stairs, limit_s=TARGET_TIME_
     return on_stairs & plan_active & (since_advance_s > limit_s)
 
 
-def course_exit_timeout(root_xy_local, root_yaw, on_stairs):
-    """[N] Safe-region exit that is NOT a stair escape (time-out, no penalty)."""
-    return (outside_safe_region(root_xy_local)
+def course_exit_timeout(root_xy_local, root_yaw, on_stairs, extra_length_m=0.0):
+    """[N] Safe-region exit that is NOT a stair escape (time-out, no penalty).
+    ``extra_length_m``: how much longer the staircase is than the nominal one."""
+    x_range = (SAFE_X_M[0], SAFE_X_M[1] + extra_length_m)
+    return (outside_safe_region(root_xy_local, x_range=x_range)
             & ~stair_escape(root_xy_local, root_yaw, on_stairs))
 
 

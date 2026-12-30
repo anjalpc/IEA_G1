@@ -35,6 +35,7 @@ from ..mdp.rewards import stair_ground_height
 from .targets import floor_landing_mask, qualified_tread_mask, qualified_flat_mask, tread_placement_quality
 from .sole import FOOT_BODY_NAMES
 from .sole import sole_state
+from ..terrain.geometry import extra_stair_length
 from ..terrain.state import riser_height_per_env, stair_cfg
 
 # Stair plan hit: sideways limit of the distance check (patch 60).
@@ -60,7 +61,9 @@ def ensure_coordinator(env):
 def course_exit(env):
     """Time-out (not failure) when the root leaves the safe tile region."""
     xyz, yaw = course_root_pose(env)
-    return course_exit_timeout(xyz[:, :2], yaw, riser_height_per_env(env) > 0)
+    cfg = stair_cfg(env)
+    return course_exit_timeout(xyz[:, :2], yaw, riser_height_per_env(env) > 0,
+                               extra_length_m=extra_stair_length(cfg.step_count, cfg.tread_depth))
 
 
 def stair_target_stall(env):

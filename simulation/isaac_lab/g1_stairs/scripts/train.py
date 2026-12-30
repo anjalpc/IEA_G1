@@ -68,6 +68,7 @@ def main() -> None:
         )
 
     from simulation.isaac_lab.g1_stairs.register import FOOTSTEP_TASK_ID
+    from simulation.isaac_lab.g1_stairs.terrain.geometry import MAX_STEP_COUNT, extend_course_for_steps
 
     env_cfg = parse_env_cfg(
         args.task,
@@ -210,9 +211,9 @@ def main() -> None:
     if "step_count" in terrain_cfg:
         step_count = int(terrain_cfg["step_count"])
 
-        if not 1 <= step_count <= 3:
+        if not 1 <= step_count <= MAX_STEP_COUNT:
             raise ValueError(
-                "terrain.step_count must be between 1 and 3"
+                f"terrain.step_count must be between 1 and {MAX_STEP_COUNT}"
             )
 
         stair_cfg = (
@@ -252,6 +253,17 @@ def main() -> None:
             tread_depth_m,
             flush=True,
         )
+
+    # A staircase longer than the nominal three steps needs a longer tile and episode.
+    env_cfg.episode_length_s = float(env_cfg.episode_length_s) + extend_course_for_steps(
+        terrain_generator, stair_cfg, int(stair_cfg.step_count), float(stair_cfg.tread_depth)
+    )
+    print(
+        "[INFO] Course size and episode length:",
+        terrain_generator.size,
+        env_cfg.episode_length_s,
+        flush=True,
+    )
 
     command_cfg = resolved_config.get("command", {})
     if "forward_velocity_mps" in command_cfg:
