@@ -1,11 +1,11 @@
 schema_version: 1
-# Longer staircases (run P). Full copy of footstep_stair_clock_resume.yaml with run N's
-# settings (run O's two sideways costs left out), continued from run N model_158100.
+# Longer staircases (run P, 2000 iterations from run N; run Q, 6000 more from run P). Full copy of footstep_stair_clock_resume.yaml with run N's
+# settings (run O's two sideways costs left out), first started from run N model_158100.
 # Changed: 8 steps instead of 3; landings on floor and stairs judged as the robot's
 # program does; half of the learned part on the floor steps, as on the robot.
 experiment:
   id: footstep_long_stairs
-  purpose: Run P (2000 it), resume run N model_158100. Staircases with 8 steps instead of 3. Landings on floor and stairs judged as the robot program does, half of the learned part on the floor steps. Rewards, height curriculum and randomisation as run N. Seed 42, delay 5 to 15 ms, stops from 0.35 m, rear foot first, waist rule 0.5 held, friction 0.6-1.0 held, randomisation 0.5, arm hold 0.5, knee floor 0.0.
+  purpose: Run Q (6000 it), resume run P model_160100, same settings as run P. Staircases with 8 steps instead of 3. Landings on floor and stairs judged as the robot program does, half of the learned part on the floor steps. Rewards, height curriculum and randomisation as run N. Seed 42, delay 5 to 15 ms, stops from 0.35 m, rear foot first, waist rule 0.5 held, friction 0.6-1.0 held, randomisation 0.5, arm hold 0.5, knee floor 0.0.
   type: footstep_curriculum_bootstrap
   meaningful_stair_training: false
 inheritance:
@@ -168,7 +168,7 @@ execution:
   # Patch 79: 3000 (about 6 h at 6.9 s/it); patch 77 ran 10500.
   # Resumed run: 11500 more iterations after the checkpoint's own (patch 63,
   # Sunday to Monday 08:00, about 21.6 h on g6; checkpoints every 50).
-  maximum_iterations: 2000
+  maximum_iterations: 6000
   training_seed: 42
 domain_randomization:
   # Patch 85: ramped from 0 (pushes, observation and height scan noise, stair
@@ -197,8 +197,8 @@ domain_randomization:
 policy_initialization:
   type: rsl_rl_training_resume
   source:
-    path: /workspace/IEA_G1/experiments/g1_stairs/logs/rsl_rl/unitree_iea_g1_29dof_stairs_v0/footstep_stair_clock_resume_20261227_220200/model_158100.pt
-    sha256: 956e2f0164ca2d95b17f1640c8420217abab5d01679adbbb6ddd8676838a4d6f
+    path: /workspace/IEA_G1/experiments/g1_stairs/logs/rsl_rl/unitree_iea_g1_29dof_stairs_v0/footstep_long_stairs_20261230_093212/model_160100.pt
+    sha256: b0d9e7b5718e1cf7bc990bb8368fccd9d11af287e02f85fb1d5a3c3097aa2177
   critic_initialization: restored
   optimizer_initialization: restored
   locomotion_observations: 480
