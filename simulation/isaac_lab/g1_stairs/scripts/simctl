@@ -1506,10 +1506,8 @@ cmd_video() {
 
     # 12 s of video for the trained 3 steps, about 1 s more per extra step.
     VIDEO_LENGTH=600
-    FOLLOW=""
     if [ -n "$STEPS" ] && [ "$STEPS" -gt 3 ]; then
         VIDEO_LENGTH=$((600 + 50 * (STEPS - 3)))
-        FOLLOW="--follow"   # the fixed side view covers only the trained 3 steps
     fi
 
     HEIGHT_SUFFIX=""
@@ -1551,7 +1549,12 @@ if dr_scale and not dr:
 if not dr:
     if cfg.get("domain_randomization"):
         print("Video: domain randomisation off (nominal world; add --dr to show disturbances)", file=sys.stderr)
-    cfg["domain_randomization"] = None
+    # A run trained with a command delay is shown with the 10 ms of the standard tests;
+    # without any delay it stumbles on the platform (run M).
+    delayed = bool((cfg.get("domain_randomization") or {}).get("action_delay_ms"))
+    cfg["domain_randomization"] = {"action_delay_ms": 10} if delayed else None
+    if delayed:
+        print("Video: 10 ms command delay, as in the standard tests", file=sys.stderr)
 else:
     # Same factor semantics as simctl traces --dr (patch 87): exactly the listed
     # factors, the run's friction / mass ranges kept, everything else off.
@@ -1688,7 +1691,7 @@ cd /workspace/IEA_G1
   ${MARKERS_OPTION} \
   --view side \
   --output_dir '${OUTPUT_DIR}' \
-  --video_length ${VIDEO_LENGTH} ${FOLLOW} \
+  --video_length ${VIDEO_LENGTH} \
   --seed ${SEED} \
   --num_envs 1 \
   --checkpoint '${CONTAINER_MODEL}' \

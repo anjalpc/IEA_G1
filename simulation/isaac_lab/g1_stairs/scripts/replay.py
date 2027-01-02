@@ -201,10 +201,6 @@ parser.add_argument(
     choices=sorted(VIEWS),
 )
 
-# Patch 105: keep the chosen view's offset to the robot (smoothed), for
-# staircases longer than the fixed view covers.
-parser.add_argument("--follow", action="store_true")
-
 parser.add_argument(
     "--output_dir",
     required=True,
@@ -510,6 +506,11 @@ def main() -> None:
     env_cfg.viewer.asset_name = None
     if args.showcase:
         env_cfg.viewer.resolution = (1920, 1080)
+    # Floor, stairs and light of every single-robot video (visual only).
+    dressed = replay is not None and not args.showcase and not args.trace_only
+    if dressed:
+        from simulation.isaac_lab.g1_stairs.replay import film
+        film.configure(env_cfg)
 
     agent_cfg = cli_args.parse_rsl_rl_cfg(
         args.task,
@@ -574,6 +575,17 @@ def main() -> None:
         terrain.terrain_levels[:] = ids % rows
         terrain.terrain_types[:] = ids // rows
         terrain.env_origins[:] = terrain.terrain_origins[terrain.terrain_levels, terrain.terrain_types]
+
+    if dressed:
+        import omni.usd
+        course = terrain_generator.sub_terrains["three_step_ascent"]
+        film_stairs = film.Stairs(
+            riser_m=applied_riser_height_m, tread_m=replay.tread_depth_m, steps=replay.step_count,
+            width_m=float(course.size[1]),
+            platform_m=float(course.size[0] - course.approach_length - replay.step_count * replay.tread_depth_m),
+            first_riser_x=float(course.start_clearance))
+        film_origin = env.unwrapped.scene.env_origins[0].tolist()
+        film.dress_stage(omni.usd.get_context().get_stage(), film_stairs, film_origin)
 
     if not args.trace_only:
         raw_dir = output_dir / "raw"
@@ -757,7 +769,22 @@ def main() -> None:
     print(f"resolved_eye={resolved_eye}")
     print(f"resolved_lookat={resolved_lookat}")
 
-    follow_xz = [float(robot_root[0]), float(robot_root[2])]
+    film_camera = None
+    if dressed and args.view == "side":
+        film_camera = film.FilmCamera(film_stairs, robot_root[0] - film_origin[0], robot_root[2] - film_origin[2])
+
+    def move_film_camera():
+        root = robot.data.root_pos_w[0].tolist()
+        eye, lookat = film_camera.update(root[0] - film_origin[0], root[2] - film_origin[2])
+        env.unwrapped.sim.set_camera_view(
+            eye=tuple(e + o for e, o in zip(eye, film_origin)),
+            target=tuple(t + o for t, o in zip(lookat, film_origin)))
+
+    if film_camera is not None:
+        move_film_camera()
+    if dressed:
+        for _ in range(40):              # the renderer loads materials and settles; physics stands still
+            env.unwrapped.render()
     showcase = None
     if args.showcase:
         from simulation.isaac_lab.g1_stairs.replay.camera import (
@@ -926,16 +953,8 @@ def main() -> None:
         steps += 1
         if showcase is not None:
             move_showcase_camera()
-        elif args.follow and not args.trace_only:
-            # The fixed view moved with the robot's x and z (smoothed so steps
-            # and resets do not jerk the picture); framing as at the start.
-            root = robot.data.root_pos_w[0]
-            follow_xz[0] += 0.05 * (float(root[0]) - follow_xz[0])
-            follow_xz[1] += 0.05 * (float(root[2]) - follow_xz[1])
-            shift = (follow_xz[0] - robot_root[0], 0.0, follow_xz[1] - robot_root[2])
-            env.unwrapped.sim.set_camera_view(
-                eye=tuple(resolved_eye[i] + shift[i] for i in range(3)),
-                target=tuple(resolved_lookat[i] + shift[i] for i in range(3)))
+        elif film_camera is not None:
+            move_film_camera()
 
         if steps >= args.video_length:
             break
