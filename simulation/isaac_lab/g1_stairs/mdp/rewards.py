@@ -409,6 +409,52 @@ def cached_edge_clearance(env):
     return _per_event(env, value)
 
 
+# Run R: room between the front of the standing shin and the edge of the next step.
+# Front of the shin in the knee frame (x forward, z up), convex hull of left_knee_link.STL;
+# the right one is its mirror image.
+SHIN_FRONT_XZ_M = ((0.064, 0.01), (0.059, -0.08), (0.055, -0.14), (0.033, -0.315))
+SHIN_CONTACT_REACH_M = 0.01      # the simulator reports contact this far before the mesh touches
+SHIN_MARGIN_M = 0.02
+
+
+def shin_clearance(knee_xyz, knee_quat_w, supported, first_riser_x, tread_depth,
+                   riser_height, step_count, rows, *, margin_m=SHIN_MARGIN_M):
+    """[N] cost of a standing shin close to a step edge, summed over feet: 0 with
+    ``margin_m`` of room or more, 1 in contact.
+
+    Run Q touched the next edge with the standing shin in every 20 cm climb (up to
+    574 N, about 0.3 s after landing): the back leg pushed off less than in run N,
+    the hips were 2 to 3 cm lower and the front knee bent more. undesired_contacts
+    charged 0.4 per climb for it and nothing before the contact.
+    ``knee_xyz`` [N,2,3] in course coordinates, ``knee_quat_w`` [N,2,4].
+    """
+    w, x, y, z = knee_quat_w.unbind(-1)
+    # Knee-frame x and z axes, each with its course x and z component.
+    xx, xz = 1.0 - 2.0 * (y * y + z * z), 2.0 * (x * z - w * y)
+    zx, zz = 2.0 * (x * z + w * y), 1.0 - 2.0 * (x * x + y * y)
+    gap = torch.full_like(w, float("inf"))
+    for k in range(step_count):
+        dx = (first_riser_x + k * tread_depth)[:, None] - knee_xyz[..., 0]
+        dz = ((k + 1) * riser_height)[:, None] - knee_xyz[..., 2]
+        ahead, up = dx * xx + dz * xz, dx * zx + dz * zz
+        front = torch.full_like(w, float("inf"))         # a convex front is its lowest line
+        for (xa, za), (xb, zb) in zip(SHIN_FRONT_XZ_M, SHIN_FRONT_XZ_M[1:]):
+            front = torch.minimum(front, xa + (up - za) * (xb - xa) / (zb - za))
+        beside = (up < SHIN_FRONT_XZ_M[0][1]) & (up > SHIN_FRONT_XZ_M[-1][1])
+        room = torch.where(beside, ahead - front - SHIN_CONTACT_REACH_M, gap)
+        gap = torch.minimum(gap, room)
+    cost = (1.0 - gap / margin_m).clamp(0.0, 1.0)
+    return (cost * supported).sum(dim=-1) * rows
+
+
+def cached_shin_clearance(env):
+    """Standing shins close to the next step edge, per second."""
+    value = getattr(env, "_g1_footstep_shin_clearance", None)
+    if value is None or value.shape != (env.num_envs,):
+        raise RuntimeError("missing cached shin clearance")
+    return value
+
+
 # Run O: sideways detour of a swing that is free. Unitree's own walk makes 0.5 cm
 # (99% below 0.7), run N 2 to 3.5 cm before the stairs and 4 to 18 cm on them.
 SWING_SIDE_FREE_M = 0.01

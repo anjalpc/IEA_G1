@@ -538,3 +538,42 @@ class SwingGroundTests(unittest.TestCase):
                                    torch.tensor([[1., 0.]])).item()
         self.assertAlmostEqual(lift(1.24), 0.0)
         self.assertAlmostEqual(lift(1.20), .10 / .17, places=5)
+
+
+class ShinClearanceTests(unittest.TestCase):
+    """Run R: a standing shin next to the edge of the next step."""
+
+    def cost(self, room_m, supported=True, lean_deg=0.0, steps=3, rows=True):
+        import math
+        from simulation.isaac_lab.g1_stairs.mdp.rewards import SHIN_CONTACT_REACH_M, shin_clearance
+        # Left foot on step 1 (edge of step 2 at x 1.25, z 0.40); the edge meets the
+        # shin 14 cm below the knee, where the front is 5.5 cm ahead of the knee axis.
+        a = math.radians(lean_deg)
+        ahead, up = 0.055 + SHIN_CONTACT_REACH_M + room_m, -0.14
+        knee = [1.25 - (ahead * math.cos(a) + up * math.sin(a)), 0.1,
+                0.40 - (-ahead * math.sin(a) + up * math.cos(a))]
+        far = [0.3, -0.1, 0.33]
+        quat = [math.cos(a / 2), 0.0, math.sin(a / 2), 0.0]
+        one = torch.ones(1)
+        return shin_clearance(torch.tensor([[knee, far]]), torch.tensor([[quat, [1.0, 0.0, 0.0, 0.0]]]),
+                              torch.tensor([[supported, True]]), one, 0.25 * one, 0.20 * one, steps,
+                              torch.tensor([rows])).item()
+
+    def test_graded_by_the_room_left(self):
+        for lean in (0.0, 30.0):
+            self.assertAlmostEqual(self.cost(0.03, lean_deg=lean), 0.0, places=4)
+            self.assertAlmostEqual(self.cost(0.01, lean_deg=lean), 0.5, places=4)
+            self.assertAlmostEqual(self.cost(-0.01, lean_deg=lean), 1.0, places=4)
+
+    def test_only_standing_legs_climbing_robots_and_existing_steps(self):
+        self.assertEqual(self.cost(0.0, supported=False), 0.0)
+        self.assertEqual(self.cost(0.0, rows=False), 0.0)
+        self.assertEqual(self.cost(0.0, steps=1), 0.0)
+
+    def test_cached_term(self):
+        from types import SimpleNamespace
+        from simulation.isaac_lab.g1_stairs.mdp.rewards import cached_shin_clearance
+        env = SimpleNamespace(num_envs=2, _g1_footstep_shin_clearance=torch.tensor([0.0, 0.5]))
+        torch.testing.assert_close(cached_shin_clearance(env), torch.tensor([0.0, 0.5]))
+        with self.assertRaises(RuntimeError):
+            cached_shin_clearance(SimpleNamespace(num_envs=2))

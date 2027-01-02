@@ -431,6 +431,7 @@ reward_experiment:
         # Run O: per landing, how far the foot swung sideways beyond lift-off and landing place, 1 cm free.
         # Unitree's walk costs 0, run N about 3 per climb at 15 cm and 5 at 20 cm.
         swing_sideways: -1.0
+        shin_clearance: 0.0  # run R only
         # Landing impact, per touchdown: ((v - 0.3) / 0.3)^2 for the sole
         # downward speed v above 0.3 m/s (Unitree prior 0.20). Run
         # 20261031_212003 model_3700: 0.48 m/s flat, 0.81 m/s stairs (p90

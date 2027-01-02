@@ -353,6 +353,7 @@ def main() -> None:
                 "swing_clearance", "foot_stumble", "off_beat_step",
                 "landing_impact", "stance_knee_bend", "level_pitch",
                 "level_foot_yaw", "torso_roll", "edge_clearance", "swing_sideways",
+                "shin_clearance",
             }
         from simulation.isaac_lab.g1_stairs.training.reward_stage import active_reward_weights
         expected_weights = active_reward_weights(resolved_config)

@@ -49,6 +49,7 @@ BEHAVIOUR = (
     ("Toe-out on level ground", "Episode_Reward/level_foot_yaw", "down", True),
     ("Upper body rocking", "Episode_Reward/torso_roll", "down", True),
     ("Foot low over edges", "Episode_Reward/edge_clearance", "down", True),
+    ("Shin close to the step", "Episode_Reward/shin_clearance", "down", True),
     ("Foot swings sideways", "Episode_Reward/swing_sideways", "down", True),
     ("Unwanted turning", "Episode_Reward/uncommanded_yaw", "down", True),
     ("Speed error m/s", "Metrics/base_velocity/error_vel_xy", "down", False),

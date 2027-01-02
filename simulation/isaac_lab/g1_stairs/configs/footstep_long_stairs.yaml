@@ -1,11 +1,12 @@
 schema_version: 1
-# Longer staircases (run P, 2000 iterations from run N; run Q, 6000 more from run P). Full copy of footstep_stair_clock_resume.yaml with run N's
+# Longer staircases (run P, 2000 iterations from run N; run Q, 6000 more from run P;
+# run R, 6000 more from run Q with the shin cost). Full copy of footstep_stair_clock_resume.yaml with run N's
 # settings (run O's two sideways costs left out), first started from run N model_158100.
 # Changed: 8 steps instead of 3; landings on floor and stairs judged as the robot's
 # program does; half of the learned part on the floor steps, as on the robot.
 experiment:
   id: footstep_long_stairs
-  purpose: Run Q (6000 it), resume run P model_160100, same settings as run P. Staircases with 8 steps instead of 3. Landings on floor and stairs judged as the robot program does, half of the learned part on the floor steps. Rewards, height curriculum and randomisation as run N. Seed 42, delay 5 to 15 ms, stops from 0.35 m, rear foot first, waist rule 0.5 held, friction 0.6-1.0 held, randomisation 0.5, arm hold 0.5, knee floor 0.0.
+  purpose: Run R (6000 it), resume run Q model_166100, same settings plus a cost for shins close to the next step edge. Staircases with 8 steps instead of 3. Landings on floor and stairs judged as the robot program does, half of the learned part on the floor steps. Rewards, height curriculum and randomisation as run N. Seed 42, delay 5 to 15 ms, stops from 0.35 m, rear foot first, waist rule 0.5 held, friction 0.6-1.0 held, randomisation 0.5, arm hold 0.5, knee floor 0.0.
   type: footstep_curriculum_bootstrap
   meaningful_stair_training: false
 inheritance:
@@ -197,8 +198,8 @@ domain_randomization:
 policy_initialization:
   type: rsl_rl_training_resume
   source:
-    path: /workspace/IEA_G1/experiments/g1_stairs/logs/rsl_rl/unitree_iea_g1_29dof_stairs_v0/footstep_long_stairs_20261230_093212/model_160100.pt
-    sha256: b0d9e7b5718e1cf7bc990bb8368fccd9d11af287e02f85fb1d5a3c3097aa2177
+    path: /workspace/IEA_G1/experiments/g1_stairs/logs/rsl_rl/unitree_iea_g1_29dof_stairs_v0/footstep_long_stairs_20261230_155555/model_166100.pt
+    sha256: b27b29bcddd785bf6ea32eaad13d59f7659f2a60d6c5229be27c05ff36b7f00a
   critic_initialization: restored
   optimizer_initialization: restored
   locomotion_observations: 480
@@ -434,6 +435,11 @@ reward_experiment:
         edge_clearance: -2.0
         # Run O's cost for sideways swings, off (run O failed); train.py wants every term listed.
         swing_sideways: 0.0
+        # Run R: standing shin with less than 2 cm of room to the next step edge, 0 at
+        # 2 cm to 1 in contact, per second. Run Q costs 7.4 per 20 cm climb of 8 steps,
+        # 0.6 at 17 cm, 0 at 15 cm. 1 cm more room is worth about 0.5 per step, 1 cm of
+        # heel given up for it costs 0.9 of landing pay.
+        shin_clearance: -5.0
         # Landing impact, per touchdown: ((v - 0.3) / 0.3)^2 for the sole
         # downward speed v above 0.3 m/s (Unitree prior 0.20). Run
         # 20261031_212003 model_3700: 0.48 m/s flat, 0.81 m/s stairs (p90

@@ -328,6 +328,8 @@ class FootstepRewardsCfg:
     edge_clearance = RewTerm(func=rewards.cached_edge_clearance, weight=-1.0)
     # Run O: swings that go sideways and come back, last steps and climb.
     swing_sideways = RewTerm(func=rewards.cached_swing_sideways, weight=-1.0)
+    # Run R: standing shin with less than 2 cm of room to the next step edge.
+    shin_clearance = RewTerm(func=rewards.cached_shin_clearance, weight=-1.0)
     foot_stumble = RewTerm(
         func=rewards.foot_stumble,
         weight=-1.0,

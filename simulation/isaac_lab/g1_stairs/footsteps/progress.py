@@ -420,6 +420,16 @@ def audit_after_step(env):
             course["first_riser_x"], course["tread_depth"], course["riser_height"],
             coordinator.runtime.step_count, climb_rows & clock_state.contact_armed)
         clock_state.prev_toe_x = toe_x.clone()
+        # Run R: room between the standing shins and the next step edge, same rows.
+        from ..mdp.rewards import shin_clearance
+        shin_ids = getattr(env, "_g1_shin_body_ids", None)
+        if shin_ids is None:
+            shin_ids = env._g1_shin_body_ids = [
+                list(robot.body_names).index(name) for name in ("left_knee_link", "right_knee_link")]
+        env._g1_footstep_shin_clearance = shin_clearance(
+            data.body_pos_w[:, shin_ids] - env.scene.env_origins[:, None, :], data.body_quat_w[:, shin_ids],
+            supported, course["first_riser_x"], course["tread_depth"], course["riser_height"],
+            coordinator.runtime.step_count, climb_rows)
         # Run O: sideways detour of each swing, on the same rows.
         from ..mdp.rewards import swing_sideways
         side_y, side_z = centre[..., 1], bounds[..., 4]
