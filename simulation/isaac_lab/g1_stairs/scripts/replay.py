@@ -153,6 +153,12 @@ parser.add_argument(
     "zero command and stands, instead of finishing the course and resetting.",
 )
 parser.add_argument(
+    "--walker",
+    default=None,
+    help="Exported flat walker (g1_walk policy.onnx) that walks to the stairs and on the "
+    "platform instead of Unitree's walk (replay/walker.py); one robot.",
+)
+parser.add_argument(
     "--markers",
     action="store_true",
     help="Draw footstep targets and foot contact-force bars into the video "
@@ -290,6 +296,9 @@ elif args.num_envs != 1:
     if not (args.trace_only and 1 < args.num_envs <= 32 and "{env}" in args.output_dir):
         parser.error("--num_envs > 1 needs --trace-only, at most 32 robots and "
                      "{env} in --output_dir (Phase 11 videos use --num_envs 1)")
+
+if args.walker and (args.showcase or args.num_envs != 1 or args.resolved_config is None):
+    parser.error("--walker needs one robot and --resolved_config")
 
 if args.trace_only:
     args.trace = True
@@ -607,6 +616,9 @@ def main() -> None:
     if resolved_config is not None:
         from simulation.isaac_lab.g1_stairs.residual.wrapper import wrap_balance_residual_from_config
         env = wrap_balance_residual_from_config(env, resolved_config)
+        if args.walker:
+            from simulation.isaac_lab.g1_stairs.replay.walker import attach_walker
+            attach_walker(env, args.walker)
 
     runner = OnPolicyRunner(
         env,
@@ -677,6 +689,8 @@ def main() -> None:
         "step_dt": float(env.unwrapped.step_dt),
         "trace": bool(args.trace),
         "trace_only": bool(args.trace_only),
+        "walker": args.walker,
+        "walker_sha256": sha256(Path(args.walker)) if args.walker else None,
     }
 
     def write_metadata():
