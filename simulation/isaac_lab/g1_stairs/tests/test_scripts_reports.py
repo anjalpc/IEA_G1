@@ -68,8 +68,9 @@ class TrainingStatusTests(unittest.TestCase):
         self.assertEqual((line[0], line[-1], len(line)), ("▁", "█", 12))
 
 
-def ep(clean=True, ended="time_out", heel=2.0, strikes=0, drift=0.1, lateral=5.0, vx=0.37, cmd=0.35, nose=0):
-    return dict(clean=clean, ended=ended, first_heel=heel, strikes=strikes, nose=nose, drift=drift,
+def ep(clean=True, ended="time_out", heel=2.0, strikes=0, drift=0.1, lateral=5.0, vx=0.37, cmd=0.35, nose=0,
+       contacts=None):
+    return dict(contacts=contacts or dict(body=0.0, slip=0.0), clean=clean, ended=ended, first_heel=heel, strikes=strikes, nose=nose, drift=drift,
                 lateral=lateral, vx=vx, cmd=cmd)
 
 
@@ -92,7 +93,10 @@ class TraceGateTests(unittest.TestCase):
         self.assertTrue(all(self.verdict(2, nine).values()))
         self.assertFalse(self.verdict(2, [ep()] * 8 + [ep(clean=False)] * 2)["clean >= 90%"])
         self.assertFalse(self.verdict(2, [ep()] * 9 + [ep(ended="fall")])["no falls/stalls"])
-        self.assertNotIn("no toe strikes", self.verdict(2, nine))
+        # Every height, not only the top one, must be free of hits, body contacts and slips.
+        self.assertFalse(self.verdict(2, [ep(strikes=1)] + [ep()] * 9)["no toe strikes"])
+        self.assertFalse(self.verdict(2, [ep(contacts=dict(body=30.0, slip=0.0))] + [ep()] * 9)["only feet touch"])
+        self.assertFalse(self.verdict(2, [ep(contacts=dict(body=0.0, slip=1.5))] + [ep()] * 9)["slip <= 1 cm"])
 
     def test_flat_turning_sideways_and_speed(self):
         self.assertTrue(all(self.verdict(0, [ep()] * 3).values()))

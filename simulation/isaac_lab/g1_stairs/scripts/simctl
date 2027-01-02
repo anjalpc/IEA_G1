@@ -796,7 +796,7 @@ cmd_traces() {
     while [ $# -gt 0 ]; do
         case "$1" in
             --parallel) PARALLEL="${2:?$USAGE}"; shift 2 ;;
-            # Patch 108: robots per height for the last checkpoint (default 10, at most 40).
+            # Patch 108: robots per height for the last checkpoint (default 10, at most 32, the limit of replay.py).
             --robots) LAST_ROBOTS="${2:?$USAGE}"; shift 2 ;;
             --name) NAME="${2:?$USAGE}"; shift 2 ;;
             --symmetry) SYM="${2:?$USAGE}"; shift 2 ;;
@@ -892,7 +892,7 @@ cmd_traces() {
         esac
     done
     [[ "$PARALLEL" =~ ^[1-9]$ ]] || { echo "--parallel must be 1-9" >&2; exit 1; }
-    [[ "$LAST_ROBOTS" =~ ^[0-9]+$ ]] && [ "$LAST_ROBOTS" -ge 1 ] && [ "$LAST_ROBOTS" -le 40 ] || { echo "--robots must be 1-40" >&2; exit 1; }
+    [[ "$LAST_ROBOTS" =~ ^[0-9]+$ ]] && [ "$LAST_ROBOTS" -ge 1 ] && [ "$LAST_ROBOTS" -le 32 ] || { echo "--robots must be 1-32" >&2; exit 1; }
     # average: drive with (clip(pi(s)) + M clip(pi(M s)))/2, a diagnostic of a
     # mirror-symmetric residual (replay.py --symmetry).
     [[ "$SYM" =~ ^(check|average)$ ]] || { echo "--symmetry must be check or average" >&2; exit 1; }

@@ -2,17 +2,23 @@
 """Pass/fail report for a trace batch (replay.py --trace-only).
 
 Pure Python, runs on the host. Reads <dir>/**/model_<ckpt>_h<cm>cm_seed<n>_side/
-trace.jsonl, measures every episode, prints one block per checkpoint with a
-line per terrain height and a gate verdict, e.g.
+trace.jsonl, measures every episode, prints one block per checkpoint: one
+question after the other, one column per step height, "!" in front of what is
+not as it should be. --seeds adds the wide table and one line per robot, e.g.
 
   python3 trace_report.py experiments/g1_stairs/outputs/evaluation/stair_p51
-  python3 trace_report.py <dir> --seeds            # also one line per episode
+  python3 trace_report.py <dir> --seeds            # everything
 
-strict: clean and no toe strike or nose landing (the clean-climb
+Wide table. strict: clean and no toe strike or nose landing (the clean-climb
 curriculum's promotion rule, patch 57); cycle/swing: median stair cycle and
 plan-step swing time (lift-off to touchdown) per height, to recalibrate
 footstep_clock.period_stairs_per_m; train-clean (--seeds): the curriculum's
 own verdict from the traced clean_violations.
+
+Short view. spotless: climbed, no refused landing, no toe hit, no landing on the
+front edge, no contact of any other body part, no slip above SLIP_CM. Shin
+contacts are recorded on the knee link. Placement is the first landing on each step.
+The last second before a fall is left out, so that the crash itself does not count.
 
 Course (env_cfg, unchanged since patch 21): first riser at x 1.00 m, treads
 0.25 m deep, 3 steps unless metadata.json says otherwise (platform from 1.75 m). Plan targets sit at tread centres.
@@ -39,6 +45,10 @@ STRIKE_N = 50.0                  # horizontal force on a toe within 6 cm of a ri
 # > 4x vertical) both miss it: run 20261106_210725 model_15200, right foot onto
 # tread 2, 1112 N horizontal / 555 N vertical, heel 1.1 cm over the edge.
 FALL_TILT_DEG = 35.0
+BODY_TOUCH_N = 1.0               # contact of anything but the feet
+SLIP_CM = 1.0
+CRASH_FRAMES = 50                # 1 s before a fall or stall
+PUSH_EVERY_S = 5.0               # Unitree's push_robot event, the only push we use
 NAME = re.compile(r"model_(\d+)_h(\d+)cm_seed(\d+)")
 
 # Gate. top: highest height in the batch; lower: other stair heights.
@@ -174,6 +184,110 @@ def episode(rows, stairs, tread=TREAD_M, step_count=STEPS):
         toe_out=(m(toe_out[0]), m(toe_out[1])), land=(med(land[0]), med(land[1])))
 
 
+def body_checks(rows, body_names, riser, tread=TREAD_M, step_count=STEPS, pushes=False):
+    """Toe hits, contacts of other body parts, slips and foot placement on every step."""
+    rows = [r for r in first_episode(rows) if "footstep_landing_audit" in r]
+    if rows[-1].get("terminated"):
+        rows = rows[:-CRASH_FRAMES]
+    out = dict(toe=0.0, body=0.0, parts=set(), slip=0.0, heel={}, side={}, pushed=False)
+    end = FIRST_RISER_M + step_count * tread
+    stance = {0: [], 1: []}
+
+    def end_stance(f):
+        path, stance[f] = stance[f][2:], []           # the first 0.04 s are the touchdown itself
+        path = path[:int(0.7 * len(path))]            # later the heel lifts and the foot rolls
+        if path:
+            out["slip"] = max(out["slip"], 100 * max(math.dist(path[0], p) for p in path))
+
+    for k, r in enumerate(rows):
+        a = r["footstep_landing_audit"]
+        for j, force in enumerate(r["contact_net_forces_w"]):
+            size = math.hypot(*force)
+            if j not in FOOT_FORCE and size > BODY_TOUCH_N:
+                out["body"] = max(out["body"], size)
+                out["parts"].add(body_names[j] if j < len(body_names) else str(j))
+        for f in (0, 1):
+            heel, toe, right, left, low = a["sole_bounds_local"][f][:5]
+            force = r["contact_net_forces_w"][FOOT_FORCE[f]]
+            sideways = math.hypot(force[0], force[1])
+            if sideways > STRIKE_N and any(
+                    abs(toe - (FIRST_RISER_M + i * tread)) < 0.06 for i in range(step_count)):
+                out["toe"] = max(out["toe"], sideways)
+            if force[2] > 100.0:
+                stance[f].append((0.5 * (heel + toe), 0.5 * (left + right)))
+            elif stance[f]:
+                end_stance(f)
+            if k and a["supported_lr"][f] and not rows[k - 1]["footstep_landing_audit"]["supported_lr"][f]:
+                step = round(low / riser)
+                if 1 <= step <= step_count and abs(low - step * riser) < 0.06 and step not in out["heel"]:
+                    out["heel"][step] = 100 * (heel - FIRST_RISER_M - (step - 1) * tread)
+                    if a.get("assigned_foot") == f and a.get("target_xyz_before"):
+                        out["side"][step] = 100 * abs(0.5 * (left + right) - a["target_xyz_before"][1])
+        if pushes and k and r["episode_time_s"] // PUSH_EVERY_S > rows[k - 1]["episode_time_s"] // PUSH_EVERY_S:
+            out["pushed"] |= FIRST_RISER_M < r["root_pos_w"][0] - r["env_origin_w"][0] < end - 0.5 * tread
+    return out
+
+
+def print_summary(ckpt, by_height, checks, pushes):
+    """The short view: one question per block, one column per height, "!" marks what failed."""
+    shown = 6                                              # columns side by side
+    for first in range(0, len(by_height), shown):
+        part = by_height[first:first + shown]
+
+        def line(label, cell):
+            print(f"  {label:38s}" + "".join(f"{cell(cm, eps):>17s}" for cm, eps in part))
+
+        def robots(pred, force=None):
+            def cell(cm, eps):
+                n = sum(1 for e in eps if pred(e))
+                largest = f" ({max(force(e) for e in eps):.0f} N)" if n and force else ""
+                return f"{'! ' if n else ''}{n}{largest}"
+            return cell
+
+        def share(key):
+            return lambda cm, eps: f"{sum(bool(e[key]) for e in eps)} of {len(eps)}"
+
+        def middle(key, fmt, scale=1.0):
+            def cell(cm, eps):
+                v = [e[key] for e in eps if e[key] is not None]
+                return format(scale * st.median(v), fmt) if v else "-"
+            return cell
+
+        print(f"\n=== checkpoint {ckpt} " + "=" * 50)
+        line("step height", lambda cm, eps: f"{cm} cm")
+        print("DID IT GET UP?")
+        line("climbed", share("climbed"))
+        line("fell or got stuck", robots(lambda e: e["ended"] in ("fall", "stall")))
+        line("spotless (climbed, no touch or slip)", share("spotless"))
+        print("DID IT TOUCH ANYTHING? robots (largest force)")
+        line("toe hits a stair", robots(lambda e: e["contacts"]["toe"], lambda e: e["contacts"]["toe"]))
+        line("shin or other body part", robots(lambda e: e["contacts"]["body"], lambda e: e["contacts"]["body"]))
+        line("foot lands on the front edge", robots(lambda e: e["nose"]))
+        line("landing not accepted by the plan", robots(lambda e: e["misses"]))
+        line("largest slip", lambda cm, eps: "{}{:.1f} cm".format(
+            "! " if max(e["contacts"]["slip"] for e in eps) > SLIP_CM else "", max(e["contacts"]["slip"] for e in eps)))
+        if pushes:
+            line("robots pushed while on the steps", lambda cm, eps: f"{sum(e['contacts']['pushed'] for e in eps)} of {len(eps)}")
+        for key, title, worst in (("heel", "HOW FAR IS THE HEEL BEHIND THE EDGE? cm, typical (worst), minus = over the edge", min),
+                                  ("side", "HOW FAR BESIDE ITS TARGET DOES THE FOOT LAND? cm, typical (worst)", max)):
+            print(title)
+            for step in sorted(set().union(*(e["contacts"][key] for _, eps in part for e in eps))):
+                def cell(cm, eps):
+                    v = [e["contacts"][key][step] for e in eps if step in e["contacts"][key]]
+                    bad = key == "heel" and v and worst(v) < 0
+                    return f"{'! ' if bad else ''}{st.median(v):.1f} ({worst(v):.1f})" if v else "-"
+                line(f"step {step}", cell)
+        print("HOW DOES IT MOVE?")
+        line("seconds per stair", middle("cycle", ".2f", 0.5))
+        line("forward speed, m/s", middle("vx", ".2f"))
+        print("RESULT")
+        line("", lambda cm, eps: "PASS" if all(ok for _, ok in checks[cm]) else "FAIL")
+        for cm, _ in part:
+            failed = [name for name, ok in checks[cm] if not ok]
+            if failed:
+                print(f"  {cm} cm failed: {', '.join(failed)}")
+
+
 def _f(v, fmt, na="N/A"):
     return na if v is None else format(v, fmt)
 
@@ -208,23 +322,63 @@ def judge(height, eps, top):
     need = GATE["top_clean"] if height == top else GATE["lower_clean"]
     clean = sum(bool(e["clean"]) for e in eps)
     checks = [(f"clean >= {need:.0%}", clean >= math.ceil(need * n - 1e-9)),
-              ("no falls/stalls", all(e["ended"] not in ("fall", "stall") for e in eps))]
+              ("no falls/stalls", all(e["ended"] not in ("fall", "stall") for e in eps)),
+              ("no toe strikes", all(e["strikes"] == 0 for e in eps)),
+              ("no nose landings", all(e["nose"] == 0 for e in eps)),
+              ("only feet touch", all(e["contacts"]["body"] == 0 for e in eps)),
+              (f"slip <= {SLIP_CM:.0f} cm", all(e["contacts"]["slip"] <= SLIP_CM for e in eps))]
     if height == top:
         heels = [e["first_heel"] for e in eps if e["first_heel"] is not None]
         share = sum(h >= GATE["first_heel_cm"] for h in heels) / len(heels) if heels else 0.0
         checks.append((f"first heel >= {GATE['first_heel_cm']:.0f} cm in {GATE['first_heel_share']:.0%}",
                        share >= GATE["first_heel_share"]))
-        checks.append(("no toe strikes", all(e["strikes"] == 0 for e in eps)))
-        checks.append(("no nose landings", all(e["nose"] == 0 for e in eps)))
     return checks
+
+
+def print_details(ckpt, group, checks, seeds):
+    """The wide table with every measurement, and one line per robot with --seeds."""
+    print(f"\n--- checkpoint {ckpt}, every measurement " + "-" * 40)
+    print(f"{'terrain':8s}{'n':>3s} {'climbed':>8s}{'clean':>6s}{'strict':>7s}{'falls':>6s}{'stalls':>7s}{'strikes':>8s}{'nose':>5s}"
+          f"{'1st heel cm':>12s}{'speed/cmd':>11s}{'turn deg/s':>11s}{'side cm':>8s}{'plat turn':>10s}"
+          f"  stride L/R cm knee L/R   toe-out L/R  landing L/R N  cycle/swing s")
+    for cm in sorted(group):
+        eps = [e for _, e in sorted(group[cm], key=lambda g: g[0])]
+        n, stairs = len(eps), cm > 0
+        cnt = lambda pred: sum(1 for e in eps if pred(e))
+        heels = [e["first_heel"] for e in eps if e["first_heel"] is not None]
+        plat = [e["plat_drift"] for e in eps if e["plat_drift"] is not None]
+        ratio = lambda pred: f"{cnt(pred)}/{n}" if stairs else "-"
+        print(f"{('flat' if not stairs else f'{cm} cm'):8s}{n:3d} "
+              f"{ratio(lambda e: e['climbed']):>8s}{ratio(lambda e: e['clean']):>6s}"
+              f"{ratio(lambda e: e['strict']):>7s}"
+              f"{cnt(lambda e: e['ended'] == 'fall'):>6d}{cnt(lambda e: e['ended'] == 'stall'):>7d}"
+              f"{str(sum(e['strikes'] for e in eps)) if stairs else '-':>8s}"
+              f"{str(sum(e['nose'] for e in eps)) if stairs else '-':>5s}"
+              f"{_f(st.median(heels) if heels else None, '+.1f') if stairs else '-':>12s}"
+              f"{_mean_or_nan(e['vx'] for e in eps):6.2f}/{_mean_or_nan(e['cmd'] for e in eps):.2f}"
+              f"{st.fmean(e['drift'] or 0 for e in eps):+11.2f}{st.fmean(e['lateral'] for e in eps):+8.0f}"
+              f"{_f(st.fmean(plat) if plat else None, '+.2f') if stairs else '-':>10s}"
+              f"   {_pair(_mean_pair(eps, 'stride'), '.0f', 100):>11s}  {_pair(_mean_pair(eps, 'knee'), '.2f'):>9s}"
+              f"  {_pair(_mean_pair(eps, 'toe_out'), '.1f'):>11s}  {_pair(_mean_pair(eps, 'land'), '.0f'):>11s}"
+              f"  {_median_pair(eps) if stairs else '-':>13s}")
+        print("        " + "  ".join(f"[{'PASS' if c else 'FAIL'}] {name}" for name, c in checks[cm]))
+        if seeds:
+            for seed, e in sorted(group[cm], key=lambda g: g[0]):
+                print(f"          seed {seed:2d}: {e['ended']:8s} T {e['T']:4.1f}"
+                      + (f" climbed {int(e['climbed'])} misses {e['misses']} strikes {e['strikes']} nose {e['nose']}"
+                         f" 1st heel {_f(e['first_heel'], '+.1f')} cycle {_f(e['cycle'], '.2f')}"
+                         f" swing {_f(e['swing'], '.2f')}"
+                         f" train-clean {'-' if e['train_clean'] is None else int(e['train_clean'])}"
+                         if stairs else "")
+                      + f" speed {_f(e['vx'], '.2f')} turn {_f(e['drift'], '+.2f')} side {e['lateral']:+.0f}")
 
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("directory")
-    ap.add_argument("--seeds", action="store_true", help="also print one line per episode")
+    ap.add_argument("--seeds", action="store_true", help="also print the wide table and one line per robot")
     args = ap.parse_args(argv)
-    groups = {}
+    groups, pushes = {}, False
     for path in sorted(pathlib.Path(args.directory).rglob("trace.jsonl")):
         hit = NAME.search(str(path.parent.name))
         if not hit:
@@ -235,61 +389,33 @@ def main(argv=None):
         meta = path.parent / "metadata.json"
         course = json.loads(meta.read_text()) if meta.is_file() else {}
         tread, step_count = float(course.get("tread_depth_m") or TREAD_M), int(course.get("step_count") or STEPS)
-        groups.setdefault(ckpt, {}).setdefault(cm, []).append((seed, episode(rows, cm > 0, tread, step_count)))
+        result = episode(rows, cm > 0, tread, step_count)
+        if cm > 0:
+            names = path.parent / "trace_metadata.json"
+            config = path.parent.parent / "resolved_config_probe.yaml"
+            pushed = config.is_file() and re.search(r"^ +push: true", config.read_text(), re.M) is not None
+            pushes |= pushed
+            found = body_checks(rows, json.loads(names.read_text())["contact_body_names"] if names.is_file() else [],
+                                cm / 100, tread, step_count, pushed)
+            result.update(contacts=found, spotless=bool(
+                result["strict"] and not found["toe"] and not found["body"] and found["slip"] <= SLIP_CM))
+        groups.setdefault(ckpt, {}).setdefault(cm, []).append((seed, result))
     if not groups:
         print(f"no traces under {args.directory}")
         return 2
     top = max(cm for g in groups.values() for cm in g)
     verdict = True
     for ckpt in sorted(groups):
-        print(f"\n=== checkpoint {ckpt} " + "=" * 60)
-        print(f"{'terrain':8s}{'n':>3s} {'climbed':>8s}{'clean':>6s}{'strict':>7s}{'falls':>6s}{'stalls':>7s}{'strikes':>8s}{'nose':>5s}"
-              f"{'1st heel cm':>12s}{'speed/cmd':>11s}{'turn deg/s':>11s}{'side cm':>8s}{'plat turn':>10s}"
-              f"  stride L/R cm knee L/R   toe-out L/R  landing L/R N  cycle/swing s")
-        ok_all = True
-        clean_through, broken = None, False   # highest height up to which every stair height passes
-        for cm in sorted(groups[ckpt]):
-            eps = [e for _, e in sorted(groups[ckpt][cm])]
-            n, stairs = len(eps), cm > 0
-            cnt = lambda pred: sum(1 for e in eps if pred(e))
-            heels = [e["first_heel"] for e in eps if e["first_heel"] is not None]
-            plat = [e["plat_drift"] for e in eps if e["plat_drift"] is not None]
-            ratio = lambda pred: f"{cnt(pred)}/{n}" if stairs else "-"
-            print(f"{('flat' if not stairs else f'{cm} cm'):8s}{n:3d} "
-                  f"{ratio(lambda e: e['climbed']):>8s}{ratio(lambda e: e['clean']):>6s}"
-                  f"{ratio(lambda e: e['strict']):>7s}"
-                  f"{cnt(lambda e: e['ended'] == 'fall'):>6d}{cnt(lambda e: e['ended'] == 'stall'):>7d}"
-                  f"{str(sum(e['strikes'] for e in eps)) if stairs else '-':>8s}"
-                  f"{str(sum(e['nose'] for e in eps)) if stairs else '-':>5s}"
-                  f"{_f(st.median(heels) if heels else None, '+.1f') if stairs else '-':>12s}"
-                  f"{_mean_or_nan(e['vx'] for e in eps):6.2f}/{_mean_or_nan(e['cmd'] for e in eps):.2f}"
-                  f"{st.fmean(e['drift'] or 0 for e in eps):+11.2f}{st.fmean(e['lateral'] for e in eps):+8.0f}"
-                  f"{_f(st.fmean(plat) if plat else None, '+.2f') if stairs else '-':>10s}"
-                  f"   {_pair(_mean_pair(eps, 'stride'), '.0f', 100):>11s}  {_pair(_mean_pair(eps, 'knee'), '.2f'):>9s}"
-                  f"  {_pair(_mean_pair(eps, 'toe_out'), '.1f'):>11s}  {_pair(_mean_pair(eps, 'land'), '.0f'):>11s}"
-                  f"  {_median_pair(eps) if stairs else '-':>13s}")
-            checks = judge(cm, eps, top)
-            ok = all(c for _, c in checks)
-            ok_all &= ok
-            if stairs and not broken:
-                broken = not ok
-                clean_through = clean_through if broken else cm
-            print("        " + "  ".join(f"[{'PASS' if c else 'FAIL'}] {name}" for name, c in checks))
-            if args.seeds:
-                for seed, e in sorted(groups[ckpt][cm]):
-                    print(f"          seed {seed:2d}: {e['ended']:8s} T {e['T']:4.1f}"
-                          + (f" climbed {int(e['climbed'])} misses {e['misses']} strikes {e['strikes']} nose {e['nose']}"
-                             f" 1st heel {_f(e['first_heel'], '+.1f')} cycle {_f(e['cycle'], '.2f')}"
-                             f" swing {_f(e['swing'], '.2f')}"
-                             f" train-clean {'-' if e['train_clean'] is None else int(e['train_clean'])}"
-                             if stairs else "")
-                          + f" speed {_f(e['vx'], '.2f')} turn {_f(e['drift'], '+.2f')} side {e['lateral']:+.0f}")
-        print(f"Stair heights passing in order from the lowest: up to "
-              f"{f'{clean_through} cm' if clean_through else 'none'}")
-        print(f"RESULT checkpoint {ckpt}: {'PASS' if ok_all else 'FAIL'}")
-        verdict = ok_all
+        by_height = [(cm, [e for _, e in sorted(groups[ckpt][cm], key=lambda g: g[0])]) for cm in sorted(groups[ckpt])]
+        checks = {cm: judge(cm, eps, top) for cm, eps in by_height}
+        verdict = all(ok for c in checks.values() for _, ok in c)
+        stairs = [(cm, eps) for cm, eps in by_height if cm > 0]
+        if stairs:
+            print_summary(ckpt, stairs, checks, pushes)
+        if args.seeds or 0 in groups[ckpt]:
+            print_details(ckpt, groups[ckpt], checks, args.seeds)
     print(f"\nLatest checkpoint ({max(groups)}): {'PASS' if verdict else 'FAIL'} "
-          f"(top height {top} cm; gate {GATE})")
+          f"(highest step {top} cm)")
     return 0 if verdict else 1
 
 
