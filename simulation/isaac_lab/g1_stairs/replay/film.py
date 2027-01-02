@@ -19,7 +19,7 @@ STAIR_RGB = (0.18, 0.205, 0.245)
 EDGE_RGB = (0.95, 0.33, 0.03)
 SKY_RGB = (0.72, 0.81, 0.95)
 KEY_RGB = (1.00, 0.95, 0.87)
-SKY_INTENSITY, KEY_INTENSITY = 700.0, 4500.0
+SKY_INTENSITY, KEY_INTENSITY = 175.0, 1125.0
 KEY_ANGLE_DEG = 2.5                      # size of the light: soft shadow edges
 KEY_ROTATE_XYZ_DEG = (38.0, -28.0, 0.0)  # light falls from the camera side, from behind the robot
 
